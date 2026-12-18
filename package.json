@@ -1,0 +1,15 @@
+{
+  "name": "mr16-rta-analyzer",
+  "version": "1.0.0",
+  "description": "31-Band RTA Audio Analyzer & Midas MR16 EQ Guide (Offline 100%)",
+  "scripts": {
+    "build": "echo 'Static Web App Ready'"
+  },
+  "dependencies": {
+    "@capacitor/core": "^6.1.2"
+  },
+  "devDependencies": {
+    "@capacitor/android": "^6.1.2",
+    "@capacitor/cli": "^6.1.2"
+  }
+}
