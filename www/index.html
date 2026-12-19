@@ -1,3082 +1,515 @@
 <!DOCTYPE html>
-<html lang="th"><head><script data-bard-client-injected="true">
-  document.addEventListener('input', (event) => {
-    if (event.target && (event.target.isContentEditable || event.target.hasAttribute('contenteditable'))) {
-      const clonedDoc = document.cloneNode(true);
-      const injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
-      injectedScripts.forEach(el => el.remove());
-      window.parent.postMessage({
-        type: 'inlineEdit',
-        html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
-      }, '*');
-    }
-  });
-</script><script data-bard-client-injected="true">(function(){'use strict';window.addEventListener("message",a=>{a.data&&a.data.type==="SUPPLEMENTAL_DATA_UPDATE"&&window.dispatchEvent(new CustomEvent("supplementaldataupdate",{detail:a.data.data}))});}).call(this);
-</script><script data-bard-client-injected="true">(function() {
-  const SCROLL_KEYS = new Set([
-    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
-    ' ', 'Spacebar', 'PageUp', 'PageDown', 'Home', 'End',
-  ]);
-  const HORIZONTAL_KEYS = new Set(['ArrowLeft', 'ArrowRight']);
-
-  function isTextEntryTarget(target) {
-    if (!target) return false;
-    const tagName = target.tagName;
-    return tagName === 'INPUT' || tagName === 'TEXTAREA' ||
-        tagName === 'SELECT' || target.isContentEditable === true;
-  }
-
-  // An element absorbs the key only if it both overflows on the axis being
-  // scrolled and is configured to scroll on that axis. The cheap dimension
-  // test runs first because getComputedStyle forces a style recalc, and this
-  // runs on every keypress. Each axis is read from its own longhand: the
-  // 'overflow' shorthand serializes as two values when the axes differ, which
-  // is the common 'overflow-x: hidden; overflow-y: auto' pane.
-  function canScroll(node, horizontal) {
-    const overflows = horizontal ? node.scrollWidth > node.clientWidth
-                                 : node.scrollHeight > node.clientHeight;
-    if (!overflows) return false;
-    const style = window.getComputedStyle(node);
-    const overflow = horizontal ? style.overflowX : style.overflowY;
-    return overflow === 'auto' || overflow === 'scroll';
-  }
-
-  // Walks up from the event target so nested scrollers keep their behavior.
-  // <body> is included because pages that pin the root height make it the
-  // scroll container.
-  function hasScrollableAncestor(target, horizontal) {
-    let node = target;
-    while (node && node !== document.documentElement) {
-      if (canScroll(node, horizontal)) return true;
-      node = node.parentElement;
-    }
-    return false;
-  }
-
-  function rootCanScroll(horizontal) {
-    const scroller = document.scrollingElement || document.documentElement;
-    if (!scroller) return false;
-    // Tolerate a pixel of rounding so subpixel layouts do not look scrollable.
-    return horizontal ? scroller.scrollWidth > window.innerWidth + 1
-                      : scroller.scrollHeight > window.innerHeight + 1;
-  }
-
-  window.addEventListener('keydown', function(event) {
-    if (!SCROLL_KEYS.has(event.key)) return;
-    if (event.defaultPrevented) return;
-    // Alt and Meta turn arrows into browser history navigation, and Ctrl is
-    // reserved for shortcuts, so none of them are scroll intent.
-    if (event.altKey || event.metaKey || event.ctrlKey) return;
-
-    const target = event.target;
-    if (isTextEntryTarget(target)) return;
-
-    // Anything that can still absorb the scroll gets to keep it.
-    const horizontal = HORIZONTAL_KEYS.has(event.key);
-    if (rootCanScroll(horizontal)) return;
-    if (hasScrollableAncestor(target, horizontal)) return;
-
-    event.preventDefault();
-  }, {capture: true, passive: false});
-})();</script><script data-bard-client-injected="true">
-let realOriginalGetUserMedia = null;
-if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-  realOriginalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
-}
-
-(function() {
-  if (navigator.mediaDevices && navigator.mediaDevices.__proto__) {
-    try {
-      Object.defineProperty(navigator.mediaDevices.__proto__, 'getUserMedia', {
-        get: function() {
-          return undefined; // Or throw an error
-        },
-        configurable: false
-      });
-    } catch (error) {
-      console.error("Error defining prototype getter:", error);
-    }
-  }
-})();
-
-(function() {
-  const pendingMediaResolvers = {};
-  let nextMediaPromiseId = 0;
-
-  function requestMediaPermissions(constraints) {
-    const mediaPromiseId = nextMediaPromiseId++;
-    const promise = new Promise((resolve, reject) => {
-      pendingMediaResolvers[mediaPromiseId] = (granted) => {
-        delete pendingMediaResolvers[mediaPromiseId];
-        resolve(granted);
-      };
-    });
-
-    window.parent.postMessage({
-      type: 'requestMediaPermission',
-      constraints: constraints,
-      promiseId: mediaPromiseId,
-    }, '*');
-
-    return promise;
-  }
-
-  let originalGetUserMedia = realOriginalGetUserMedia;
-
-  function interceptGetUserMedia() {
-    if (navigator.mediaDevices) {
-      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
-        value: function(constraints) {
-          return requestMediaPermissions(constraints).then((granted) => {
-            if (granted) {
-              if (originalGetUserMedia) {
-                return originalGetUserMedia(constraints);
-              } else {
-                throw new Error("Original getUserMedia not available.");
-              }
-            } else {
-              throw new DOMException('Permission denied', 'NotAllowedError');
-            }
-          });
-        },
-        writable: false,
-        configurable: false
-      });
-    }
-  }
-
-  interceptGetUserMedia();
-
-  const observer = new MutationObserver(function(mutationsList, observer) {
-    for (const mutation of mutationsList) {
-      if (mutation.type === 'reconfigured' && mutation.name === 'getUserMedia' && mutation.object === navigator.mediaDevices) {
-        interceptGetUserMedia();
-      } else if (mutation.type === 'attributes' && mutation.attributeName === 'getUserMedia' && mutation.target === navigator.mediaDevices) {
-        interceptGetUserMedia();
-      } else if (mutation.type === 'childList' && mutation.addedNodes) {
-        mutation.addedNodes.forEach(node => {
-          if (node === navigator.mediaDevices) {
-            interceptGetUserMedia();
-          }
-        });
-      }
-    }
-  });
-
-  function interceptSpeechRecognition() {
-    if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
-      return;
-    }
-
-    const OriginalSpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-
-    const SpeechRecognitionWrapper = function(...args) {
-      const recognizer = new OriginalSpeechRecognition(...args);
-      const originalStart = recognizer.start.bind(recognizer);
-
-      recognizer.start = function() {
-        requestMediaPermissions({ audio: true }).then(granted => {
-          if (granted) {
-            originalStart();
-          } else {
-            const errorEvent = new SpeechRecognitionErrorEvent('error');
-            errorEvent.error = 'not-allowed'; // This is the standard error for permission denial.
-            recognizer.dispatchEvent(errorEvent);
-          }
-        });
-      };
-
-      return recognizer;
-    };
-
-    SpeechRecognitionWrapper.prototype = OriginalSpeechRecognition.prototype;
-    SpeechRecognitionWrapper.prototype.constructor = SpeechRecognitionWrapper;
-
-    if (window.SpeechRecognition) {
-      window.SpeechRecognition = SpeechRecognitionWrapper;
-    }
-    if (window.webkitSpeechRecognition) {
-      window.webkitSpeechRecognition = SpeechRecognitionWrapper;
-    }
-  }
-
-  interceptSpeechRecognition();
-
-  window.addEventListener('message', function(event) {
-    if (event.data) {
-      if (event.data.type === 'resolveMediaPermission') {
-        const { promiseId, granted } = event.data;
-        if (pendingMediaResolvers[promiseId]) {
-          pendingMediaResolvers[promiseId](granted);
-        }
-      }
-    }
-  });
-
-})();</script><script ws-interception-config="{&quot;parentOrigin&quot;:&quot;https://gemini.google.com&quot;,&quot;proxiedDomains&quot;:[]}" data-bard-client-injected="true">(function(){'use strict';var u=typeof Object.defineProperties=="function"?Object.defineProperty:function(b,d,e){if(b==Array.prototype||b==Object.prototype)return b;b[d]=e.value;return b};function v(b){b=["object"==typeof globalThis&&globalThis,b,"object"==typeof window&&window,"object"==typeof self&&self,"object"==typeof global&&global];for(var d=0;d<b.length;++d){var e=b[d];if(e&&e.Math==Math)return e}throw Error("Cannot find global object");}var w=v(this);
-function y(b,d){if(d)a:{var e=w;b=b.split(".");for(var h=0;h<b.length-1;h++){var k=b[h];if(!(k in e))break a;e=e[k]}b=b[b.length-1];h=e[b];d=d(h);d!=h&&d!=null&&u(e,b,{configurable:!0,writable:!0,value:d})}}function z(b){function d(h){return b.next(h)}function e(h){return b.throw(h)}return new Promise(function(h,k){function m(n){n.done?h(n.value):Promise.resolve(n.value).then(d,e).then(m,k)}m(b.next())})}y("globalThis",function(b){return b||w});/*
-
- Copyright The Closure Library Authors.
- SPDX-License-Identifier: Apache-2.0
-*/
-function A(b,d){function e(){}e.prototype=d.prototype;b.i=d.prototype;b.prototype=new e;b.prototype.constructor=b;b.h=function(h,k,m){for(var n=Array(arguments.length-2),p=2;p<arguments.length;p++)n[p-2]=arguments[p];return d.prototype[k].apply(h,n)}};function B(b,d,e="*"){function h(a){if(typeof a==="string")return F.encode(a).buffer;if(a instanceof ArrayBuffer)return a.slice(0);if(ArrayBuffer.isView(a))return a.buffer.slice(a.byteOffset,a.byteOffset+a.byteLength);throw Error("Invalid data type");}function k(a){a=h(a);var f={type:"send",data:new Uint8Array(a)},g;(g=r)==null||g.postMessage(f,[a])}function m(){if(!r)throw Error("Data port not captured yet.");r.onmessage=a=>{if(a.data.type==="message"){a=new MessageEvent("message",{data:G.decode(a.data.data)});
-let f;(f=c.onmessage)==null||f.call(c,a);c.dispatchEvent(a)}}}function n(){if(!t)throw Error("Control port not captured yet.");t.onmessage=a=>{switch(a.data.type){case "open":l=1;var f=new Event("open"),g;(g=c.onopen)==null||g.call(c,f);c.dispatchEvent(f);q.forEach(H=>{k(H)});q=[];break;case "close":g=a.data;l=3;g=new CloseEvent("close",{code:g.code,reason:g.reason,wasClean:g.wasClean});(f=c.onclose)==null||f.call(c,g);c.dispatchEvent(g);break;case "error":l=3;f=new Event("error");let x;(x=c.onerror)==
-null||x.call(c,f);c.dispatchEvent(f)}}}function p(a){return z(function*(){var f=new MessageChannel;t=f.port1;var g=new MessageChannel;r=g.port1;n();m();window.parent.postMessage({type:"websocket_open",portOrdering:["control","data"],url:b,protocols:a||[],connectionId:I},e,[f.port2,g.port2])}())}var c=Reflect.construct(EventTarget,[],new.target);c.CONNECTING=0;c.OPEN=1;c.CLOSING=2;c.CLOSED=3;c.url=b;c.binaryType="arraybuffer";c.protocol="";c.extensions="";var l=0,t=null,r=null,q=[],F=new TextEncoder,
-G=new TextDecoder;c.onopen=null;c.onmessage=null;c.onclose=null;c.onerror=null;Object.defineProperty(c,"readyState",{get:()=>l,enumerable:!0,configurable:!0});Object.defineProperty(c,"bufferedAmount",{get:()=>{var a=0;q.forEach(f=>{a+=typeof f==="string"?f.length:f.byteLength});return a},enumerable:!0,configurable:!0});var I=function(){var a;return((a=globalThis.crypto)==null?0:a.randomUUID)?globalThis.crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,f=>{var g=Math.random()*
-16|0;return(f==="x"?g:g&3|8).toString(16)})}();c.send=a=>{if(l===1)a instanceof Blob?a.arrayBuffer().then(f=>{k(f)}):k(a);else if(l===0)if(typeof a==="string")q.push(a);else if(a instanceof ArrayBuffer||ArrayBuffer.isView(a))q.push(h(a));else throw Error("Sending Blob is not supported before the connection is open.");else console.debug("WebSocket send called in CLOSING or CLOSED state; ignored.")};c.close=(a=1E3,f="")=>{if(l!==2&&l!==3){l=2;a={type:"close",code:a,reason:f,wasClean:a===1E3};var g;
-(g=t)==null||g.postMessage(a)}};Promise.resolve().then(()=>p(d));return c}A(B,EventTarget);var C=document.currentScript,D=C==null?void 0:C.getAttribute("ws-interception-config");if(!D)throw Error("WebSocket Interceptor: Missing ws-interception-config attribute in the script tag.");var E=JSON.parse(D);if(!E.parentOrigin||typeof E.parentOrigin!=="string")throw Error("WebSocket Interceptor: Invalid parentOrigin in ws-interception-config");
-(function(b){var d=Object.getOwnPropertyDescriptor(window,"WebSocket");if(!d||d.writable||d.configurable)d=Object.assign(function(e,h){try{let k=(new URL(e)).hostname;if(b.proxiedDomains.some(m=>k===m||k.endsWith(`.${m}`)))return new B(e,h,b.parentOrigin)}catch(k){throw window.parent.postMessage({type:"websocket_blocked",url:e,reason:"blocked_invalid_url"},b.parentOrigin),new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");}window.parent.postMessage({type:"websocket_blocked",
-url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");},{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3}),Object.defineProperty(window,"WebSocket",{value:d,writable:!1,configurable:!1})})({proxiedDomains:E.proxiedDomains||[],parentOrigin:E.parentOrigin});}).call(this);
-</script><script data-bard-client-injected="true">((function(modelInformation) {
-  const originalFetch = window.fetch;
-  // TODO: b/421908508 - Move these out of the script and match all generative AI model calls.
-  let googleLlmBaseApiUrls = [
-    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':streamGenerateContent',
-    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':generateContent',
-    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predict',
-    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predictLongRunning',
-    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageEditModelName + ':generateContent',
-    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageTransformModelName + ':generateContent',
-    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predict',
-    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predictLongRunning',
-    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.ttsModelName + ':generateContent',
-  ];
-  modelInformation.deprecatedTextModelNames.forEach((modelName) => {
-    googleLlmBaseApiUrls.push(
-      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
-      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
-    );
-  });
-  modelInformation.deprecatedImageModelNames.forEach((modelName) => {
-    googleLlmBaseApiUrls.push(
-      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predict',
-      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predictLongRunning',
-      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
-      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
-    );
-  });
-  modelInformation.deprecatedGenerateImageModelNames.forEach((modelName) => {
-    googleLlmBaseApiUrls.push(
-      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
-      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
-    );
-  });
-  modelInformation.deprecatedImageTransformModelNames.forEach((modelName) => {
-    googleLlmBaseApiUrls.push(
-      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
-      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
-    );
-  });
-
-  const pendingFetchResolvers = {};
-  let nextPromiseId = 0;
-
-  function handleStringInput(input, optionsArgument) {
-    const actualUrl = input;
-    const fetchCallArgs = [actualUrl, optionsArgument];
-    const effectiveOptions = optionsArgument || {};
-    const bodyForApiKeyCheck = effectiveOptions.body;
-    const bodyForPostMessage = effectiveOptions.body;
-    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
-  }
-
-  function handleRequestInput(input, optionsArgument) {
-    const actualUrl = input.url;
-    const fetchCallArgs = [input, optionsArgument];
-    const effectiveOptions = { method: input.method, headers: new Headers(input.headers) };
-    let bodyForApiKeyCheck;
-    let bodyForPostMessage;
-
-    if (optionsArgument) {
-      if (optionsArgument.method) effectiveOptions.method = optionsArgument.method;
-      if (optionsArgument.headers) effectiveOptions.headers = new Headers(optionsArgument.headers);
-      if ('body' in optionsArgument) {
-        bodyForApiKeyCheck = optionsArgument.body;
-        bodyForPostMessage = optionsArgument.body;
-      } else {
-        bodyForApiKeyCheck = undefined;
-        bodyForPostMessage = input.body;
-      }
-    } else {
-      bodyForApiKeyCheck = undefined;
-      bodyForPostMessage = input.body;
-    }
-    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
-  }
-
-  window.fetch = function(input, optionsArgument) {
-    let actualUrl;
-    let fetchCallArgs;
-    let effectiveOptions = {};
-    let bodyForApiKeyCheck;
-    let bodyForPostMessage;
-
-    if (typeof input === 'string') {
-      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleStringInput(input, optionsArgument));
-    } else if (input instanceof Request) {
-      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleRequestInput(input, optionsArgument));
-    } else {
-      return originalFetch.apply(window, [input, optionsArgument]);
-    }
-
-    effectiveOptions.method = effectiveOptions.method || 'GET';
-    if (!effectiveOptions.headers) {
-      effectiveOptions.headers = new Headers();
-    }
-
-
-    if (typeof actualUrl === 'string' && googleLlmBaseApiUrls.some((url) => actualUrl.startsWith(url))) {
-      let apiKeyIsNull = true;
-
-      const regex = new RegExp("models/([^:]+)");
-      const modelNameMatch = actualUrl.match(regex);
-      const modelName = modelNameMatch ? modelNameMatch[1] : 'unspecified';
-
-
-      try {
-        const urlObject = new URL(actualUrl);  // Use URL object for robust parsing
-        const apiKeyParam = urlObject.searchParams.get('key');
-        if (apiKeyParam) {
-          apiKeyIsNull = false;
-        }
-      } catch (e) {
-        // Continue checks even if URL parsing fails
-      }
-
-      if (apiKeyIsNull && effectiveOptions.headers) {
-        const h = new Headers(effectiveOptions.headers);
-        const apiKeyHeaderValue = h.get('X-API-Key') || h.get('x-api-key');
-        if (apiKeyHeaderValue) {
-          apiKeyIsNull = false;
-          return originalFetch.apply(window, fetchCallArgs);
-        }
-      }
-
-      if (apiKeyIsNull && effectiveOptions.method && ['POST', 'PUT', 'PATCH'].includes(effectiveOptions.method.toUpperCase()) && typeof bodyForApiKeyCheck === 'string') {
-        try {
-          const bodyData = JSON.parse(bodyForApiKeyCheck);
-          if (bodyData && bodyData.apiKey) {
-            apiKeyIsNull = false;
-            return originalFetch.apply(window, fetchCallArgs);
-          }
-        } catch (e) {
-          // Ignore JSON parsing errors
-        }
-      }
-
-      if(apiKeyIsNull) {
-        const promiseId = nextPromiseId++;
-        const promise = new Promise((resolve) => {
-          pendingFetchResolvers[promiseId] = (resolvedResponse) => {
-            delete pendingFetchResolvers[promiseId];
-            resolve(resolvedResponse);
-          };
-        });
-
-        let serializedBodyForPostMessage;
-        if (typeof bodyForPostMessage === 'string' || bodyForPostMessage == null) {
-            serializedBodyForPostMessage = bodyForPostMessage;
-        } else if (bodyForPostMessage instanceof ReadableStream) {
-            serializedBodyForPostMessage = null;
-        } else {
-            try {
-                serializedBodyForPostMessage = JSON.stringify(bodyForPostMessage);
-            } catch (e) {
-                serializedBodyForPostMessage = null;
-            }
-        }
-
-        const messageOptions = {
-            method: effectiveOptions.method,
-            headers: Object.fromEntries(new Headers(effectiveOptions.headers).entries()),
-            body: serializedBodyForPostMessage
-        };
-
-        window.parent.postMessage({
-          type: 'requestFetch',
-          url: actualUrl,
-          modelName: modelName,
-          options: messageOptions,
-          promiseId: promiseId,
-        }, '*');
-
-        return promise;
-      }
-      return originalFetch.apply(window, fetchCallArgs);
-    }
-    return originalFetch.apply(window, fetchCallArgs);
-  };
-
-  window.addEventListener('message', function(event) {
-    if (event.data && event.data.type === 'resolveFetch') {
-      const { promiseId, response } = event.data;
-      if (pendingFetchResolvers[promiseId]) {
-        try {
-          const reconstructedResponse = new Response(response.body, {
-            status: response.status,
-            statusText: response.statusText,
-            headers: new Headers(response.headers),
-          });
-          pendingFetchResolvers[promiseId](reconstructedResponse);
-        } catch (error) {
-          pendingFetchResolvers[promiseId](new Response(null, { status: 500, statusText: "Interceptor Response Reconstruction Error" }));
-        }
-      }
-    }
-  });
-
-}))({"textModelName":"gemini-3.5-flash-lite","imageModelName":"imagen-4.0-generate-001","imageEditModelName":"gemini-3.1-flash-image","imageTransformModelName":"gemini-3-pro-image","videoModelName":"veo-2.0-generate-001","ttsModelName":"gemini-2.5-flash-preview-tts","deprecatedTextModelNames":["gemini-2.0-flash","gemini-2.5-flash","gemini-2.5-flash-preview-04-17","gemini-2.5-flash-preview-05-20","gemini-2.5-flash-preview-09-2025","gemini-3-flash-preview","gemini-3.8-flash"],"deprecatedImageModelNames":["imagen-3.0-generate-001","imagen-3.0-generate-002"],"deprecatedGenerateImageModelNames":["gemini-2.5-flash-image-preview","gemini-2.5-flash-image","gemini-3.1-flash-image-preview"],"deprecatedImageTransformModelNames":["gemini-3-pro-image-preview-11-2025"]})</script><script data-bard-client-injected="true">(function() {
-  const OVERLAY_SELECTOR =
-    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]';
-
-  function isVisibleOverlay(element) {
-    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
-      return false;
-    }
-    if (window.getComputedStyle(element).visibility === 'hidden') {
-      return false;
-    }
-    for (let cur = element; cur; cur = cur.parentElement) {
-      if (window.getComputedStyle(cur).display === 'none') {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  function hasOpenOverlay() {
-    const candidates = document.querySelectorAll(OVERLAY_SELECTOR);
-    for (let i = 0; i < candidates.length; i++) {
-      if (isVisibleOverlay(candidates[i])) {
-        return true;
-      }
-    }
-    try {
-      if (document.querySelector('[popover]:popover-open')) {
-        return true;
-      }
-    } catch (e) {
-      // Ignore engines that do not support :popover-open.
-    }
-    return false;
-  }
-
-  function isNonEmptySearchInput(target) {
-    return (
-      Boolean(target) &&
-      target.tagName === 'INPUT' &&
-      typeof target.type === 'string' &&
-      target.type.toLowerCase() === 'search' &&
-      typeof target.value === 'string' &&
-      target.value.length > 0
-    );
-  }
-
-  function shouldIgnoreEscape(event) {
-    return (
-      event.key !== 'Escape' ||
-      event.altKey ||
-      event.ctrlKey ||
-      event.metaKey ||
-      event.shiftKey ||
-      event.isComposing ||
-      event.repeat ||
-      event.keyCode === 229 ||
-      isNonEmptySearchInput(event.target)
-    );
-  }
-
-  let shouldIgnoreCaptureState = false;
-
-  window.addEventListener(
-    'keydown',
-    function(event) {
-      if (event.key === 'Escape') {
-        shouldIgnoreCaptureState =
-          hasOpenOverlay() || isNonEmptySearchInput(event.target);
-      }
-    },
-    {capture: true},
-  );
-
-  window.addEventListener('keydown', function(event) {
-    if (
-      shouldIgnoreEscape(event) ||
-      event.defaultPrevented ||
-      shouldIgnoreCaptureState
-    ) {
-      return;
-    }
-    const wasBlockedOnCapture = shouldIgnoreCaptureState;
-    queueMicrotask(function() {
-      if (event.defaultPrevented || wasBlockedOnCapture) {
-        return;
-      }
-      if (window.parent && window.parent !== window) {
-        window.parent.postMessage({'type': 'escapeKey'}, '*');
-      }
-    });
-  });
-})();</script><script data-bard-client-injected="true">(function() {
-  function normalizeSlug(str) {
-    try {
-      return str
-        .trim()
-        .toLowerCase()
-        .replace(/[^p{L}p{N}s_-]/gu, '')
-        .replace(/s+/g, '-');
-    } catch (e) {
-      return str
-        .trim()
-        .toLowerCase()
-        .replace(/[^a-z0-9s_-]/g, '')
-        .replace(/s+/g, '-');
-    }
-  }
-
-  function findTargetElement(hash) {
-    if (!hash || hash === '#') {
-      return null;
-    }
-    const rawId = hash.startsWith('#') ? hash.slice(1) : hash;
-    let decodedId = rawId;
-    try {
-      decodedId = decodeURIComponent(rawId);
-    } catch (e) {
-      // Ignore URI malformed errors.
-    }
-
-    // 1. Direct ID match (raw and decoded).
-    let target = document.getElementById(rawId) || document.getElementById(decodedId);
-    if (target) {
-      return target;
-    }
-
-    // 2. Name attribute match (<a name="...">).
-    try {
-      if (typeof CSS !== 'undefined' && CSS.escape) {
-        target =
-          document.querySelector('[name="' + CSS.escape(rawId) + '"]') ||
-          document.querySelector('[name="' + CSS.escape(decodedId) + '"]');
-      } else {
-        const namedElements = document.getElementsByName(rawId);
-        if (namedElements && namedElements.length > 0) {
-          return namedElements[0];
-        }
-      }
-    } catch (e) {
-      // Ignore querySelector syntax errors.
-    }
-    if (target) {
-      return target;
-    }
-
-    // 3. Match heading text by slug (for Markdown TOCs where headings lack explicit IDs).
-    const targetSlug = normalizeSlug(decodedId);
-    if (targetSlug) {
-      for (const heading of document.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
-        if (normalizeSlug(heading.textContent || '') === targetSlug) {
-          return heading;
-        }
-      }
-    }
-
-    return null;
-  }
-
-  document.addEventListener('click', function(event) {
-    const target = event.target;
-    const anchor = target && typeof target.closest === 'function' ? target.closest('a') : null;
-    if (!anchor) {
-      return;
-    }
-
-    const href = anchor.getAttribute('href');
-    if (
-      !href ||
-      href.trim().toLowerCase().startsWith('javascript:') ||
-      anchor.hasAttribute('download')
-    ) {
-      return;
-    }
-
-    // Check if the link is an in-page hash / anchor link.
-    if (href.startsWith('#')) {
-      event.preventDefault();
-      const targetElement = findTargetElement(href);
-      if (targetElement) {
-        targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
-      }
-      return;
-    }
-
-    // Check if the URL has the same origin/pathname but with a hash.
-    try {
-      const url = new URL(anchor.href, window.location.href);
-      if (
-        url.hash &&
-        url.origin === window.location.origin &&
-        url.pathname === window.location.pathname
-      ) {
-        event.preventDefault();
-        const targetElement = findTargetElement(url.hash);
-        if (targetElement) {
-          targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
-        }
-        return;
-      }
-    } catch (e) {
-      // Fall through if URL parsing fails.
-    }
-
-    // For all external or full navigation links, prevent iframe-level navigation
-    // (which breaks in AGSA WebView or sandboxed iframes) and ensure they open
-    // safely in a new tab/window.
-    if (anchor.target !== '_blank') {
-      event.preventDefault();
-      window.open(anchor.href, '_blank', 'noopener,noreferrer');
-    }
-  }, {capture: true});
-})();</script><script data-bard-client-injected="true">(function(){'use strict';function a(){window.parent.postMessage({type:"interaction"},"*")}window.addEventListener("click",a,{capture:!0,passive:!0});window.addEventListener("touchstart",a,{capture:!0,passive:!0});window.addEventListener("keydown",a,{capture:!0,passive:!0});}).call(this);
-</script><script data-bard-client-injected="true">(function() {
-  const originalConsoleLog = console.log;
-  const originalConsoleError = console.error;
-
-    /**
-   * Normalizes an error event or a promise rejection reason into a structured error object.
-   * @param {*} errorEventOrReason The error object or reason.
-   * @return {object} Structured error data { message, name, stack }.
-   */
-  function getErrorObject(errorEventOrReason) {
-    if (errorEventOrReason instanceof Error) {
-      return {
-        message: errorEventOrReason.message,
-        name: errorEventOrReason.name,
-        stack: errorEventOrReason.stack,
-      };
-    }
-    // Fallback for non-Error objects.
-    try {
-      return {
-        message: JSON.stringify(errorEventOrReason),
-        name: 'UnknownErrorType',
-        stack: null,
-      };
-    } catch (e) {
-      return {
-        message: String(errorEventOrReason),
-        name: 'UnknownErrorTypeNonStringifiable',
-        stack: null,
-      };
-    }
-  }
-
-  /**
-   * Converts an array of arguments (from log/error) into a single string.
-   * Handles Error objects specially to include their message and stack.
-   * @param {Array<*>} args - Arguments passed to console methods.
-   * @return {string} A string representation of the arguments.
-   */
-  function stringifyArgs(args) {
-    return args
-      .map((arg) => {
-        if (arg instanceof Error) {
-          const {message, stack} = arg;
-          return `Error: ${message}${stack ? ('\nStack: ' + stack) : ''}`;
-        }
-        if (typeof arg === 'object' && arg !== null) {
-          try {
-            return JSON.stringify(arg);
-          } catch (error) {
-            return '[Circular Object]';
-          }
-        } else {
-          return String(arg);
-        }
-      })
-      .join(' ');
-  }
-
-  console.log = function(...args) {
-    const logString = stringifyArgs(args);
-    window.parent.postMessage({ type: 'log', message: logString }, '*');
-    originalConsoleLog.apply(console, args);
-  };
-
-  console.error = function(...args) {
-    let errorData;
-    if (args.length > 0 && args[0] instanceof Error) {
-      const err = args[0];
-      // If the first arg is an Error, capture its details.
-      errorData = {
-        type: 'error',
-        source: 'CONSOLE_ERROR',
-        ...getErrorObject(err),
-        rawArgsString: stringifyArgs(args.slice(1)),
-        timestamp: new Date().toISOString(),
-      };
-    } else {
-      // If not an Error object, treat all args as a general error message.
-      errorData = {
-        type: 'error',
-        source: 'CONSOLE_ERROR',
-        message: stringifyArgs(args),
-        name: 'ConsoleLoggedError',
-        stack: null,
-        timestamp: new Date().toISOString(),
-      };
-    }
-    window.parent.postMessage(errorData, '*');
-    originalConsoleError.apply(console, args);
-  };
-
-  // Listen for global unhandled synchronous errors.
-  window.addEventListener('error', function(event) {
-    const errorDetails = event.error ? getErrorObject(event.error) : {
-      message: event.message,
-      name: 'GlobalError',
-      stack: null,
-      filename: event.filename,
-      lineno: event.lineno,
-      colno: event.colno,
-    };
-
-    window.parent.postMessage({
-      type: 'error',
-      source: 'global',
-      ...errorDetails,
-      message: errorDetails.message || event.message,
-      timestamp: new Date().toISOString(),
-    }, '*');
-  });
-
-  // Listen for unhandled promise rejections (asynchronous errors).
-  window.addEventListener('unhandledrejection', function(event) {
-    const errorDetails = getErrorObject(event.reason);
-
-    window.parent.postMessage({
-      type: 'error',
-      source: 'unhandledrejection',
-      ...errorDetails,
-      message: errorDetails.message || 'Unhandled Promise Rejection',
-      timestamp: new Date().toISOString(),
-    }, '*');
-  });
-
-})();</script>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>RTA Analyzer &amp; Midas MR16 EQ Guide (Offline)</title>
-    <style>
-        :root {
-            --bg: #090d16;
-            --panel: #111827;
-            --card: #161f32;
-            --card-dark: #0c1220;
-            --border: #25324a;
-            --border-soft: #1e293b;
-            --text: #e2e8f0;
-            --text-muted: #94a3b8;
-            --text-dim: #64748b;
-            --cyan: #06b6d4;
-            --cyan-light: #22d3ee;
-            --blue: #3b82f6;
-            --blue-dark: #2563eb;
-            --amber: #f59e0b;
-            --emerald: #10b981;
-            --rose: #f43f5e;
-            --purple: #a855f7;
-            --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans Thai", "Sarabun", sans-serif;
-            --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
-        }
-
-        * {
-            box-sizing: border-box;
-            margin: 0;
-            padding: 0;
-        }
-
-        body {
-            background-color: var(--bg);
-            color: var(--text);
-            font-family: var(--font-sans);
-            min-height: 100vh;
-            display: flex;
-            flex-direction: column;
-            overflow-x: hidden;
-            -webkit-font-smoothing: antialiased;
-        }
-
-        ::-webkit-scrollbar { width: 6px; height: 6px; }
-        ::-webkit-scrollbar-track { background: #0f172a; }
-        ::-webkit-scrollbar-thumb { background: #334155; border-radius: 9999px; }
-
-        .hidden { display: none !important; }
-        .mono { font-family: var(--font-mono); }
-
-        /* Toast Notifications */
-        #toastContainer {
-            position: fixed;
-            top: 16px;
-            right: 16px;
-            z-index: 100;
-            display: flex;
-            flex-direction: column;
-            gap: 8px;
-            max-width: 340px;
-            pointer-events: none;
-        }
-        .toast {
-            pointer-events: auto;
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            padding: 10px 14px;
-            border-radius: 12px;
-            border: 1px solid var(--border);
-            font-size: 13px;
-            box-shadow: 0 10px 25px rgba(0,0,0,0.45);
-            backdrop-filter: blur(8px);
-            transition: all 0.28s ease;
-            transform: translateX(16px);
-            opacity: 0;
-        }
-        .toast.show { transform: translateX(0); opacity: 1; }
-        .toast-info { background: rgba(30, 41, 59, 0.95); border-color: rgba(6, 182, 212, 0.5); color: #cffafe; }
-        .toast-success { background: rgba(6, 78, 59, 0.95); border-color: rgba(16, 185, 129, 0.5); color: #d1fae5; }
-        .toast-warning { background: rgba(120, 53, 15, 0.95); border-color: rgba(245, 158, 11, 0.5); color: #fef3c7; }
-        .toast-error { background: rgba(136, 19, 55, 0.95); border-color: rgba(244, 63, 94, 0.5); color: #ffe4e6; }
-
-        /* Header */
-        header {
-            position: sticky;
-            top: 0;
-            z-index: 40;
-            background: rgba(9, 13, 22, 0.92);
-            backdrop-filter: blur(10px);
-            border-bottom: 1px solid var(--border);
-        }
-        .header-inner {
-            max-width: 1280px;
-            margin: 0 auto;
-            padding: 12px 16px;
-            display: flex;
-            flex-wrap: wrap;
-            align-items: center;
-            justify-content: space-between;
-            gap: 12px;
-        }
-        .brand {
-            display: flex;
-            align-items: center;
-            gap: 12px;
-        }
-        .brand-icon {
-            width: 40px;
-            height: 40px;
-            border-radius: 12px;
-            background: linear-gradient(135deg, #06b6d4, #2563eb);
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            box-shadow: 0 6px 16px rgba(6, 182, 212, 0.25);
-            flex-shrink: 0;
-        }
-        .brand-title {
-            font-size: 16px;
-            font-weight: 700;
-            color: #fff;
-            display: flex;
-            align-items: center;
-            flex-wrap: wrap;
-            gap: 8px;
-        }
-        .brand-badge {
-            font-family: var(--font-mono);
-            font-size: 10px;
-            padding: 2px 8px;
-            border-radius: 9999px;
-            background: rgba(59, 130, 246, 0.18);
-            color: #93c5fd;
-            border: 1px solid rgba(59, 130, 246, 0.35);
-        }
-        .offline-badge {
-            font-family: var(--font-mono);
-            font-size: 10px;
-            padding: 2px 8px;
-            border-radius: 9999px;
-            background: rgba(16, 185, 129, 0.15);
-            color: #6ee7b7;
-            border: 1px solid rgba(16, 185, 129, 0.35);
-        }
-        .brand-sub {
-            font-size: 12px;
-            color: var(--text-muted);
-            margin-top: 2px;
-        }
-
-        .header-actions {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            flex-wrap: wrap;
-        }
-
-        /* Buttons & Inputs */
-        button, label.btn {
-            font-family: var(--font-sans);
-            cursor: pointer;
-            border: none;
-            outline: none;
-            transition: all 0.15s ease;
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            gap: 7px;
-            font-weight: 500;
-            user-select: none;
-        }
-        button:active, label.btn:active { transform: scale(0.97); }
-        button:disabled { opacity: 0.4; cursor: not-allowed; transform: none; }
-
-        .btn-primary {
-            padding: 8px 14px;
-            border-radius: 11px;
-            background: #0891b2;
-            color: #fff;
-            font-size: 13px;
-            box-shadow: 0 4px 12px rgba(8, 145, 178, 0.3);
-        }
-        .btn-primary:hover { background: #06b6d4; }
-
-        .btn-card {
-            padding: 8px 12px;
-            border-radius: 11px;
-            background: var(--card);
-            border: 1px solid var(--border);
-            color: var(--text);
-            font-size: 13px;
-        }
-        .btn-card:hover { background: #1e293b; }
-
-        .btn-slate {
-            padding: 8px 12px;
-            border-radius: 10px;
-            background: #1e293b;
-            border: 1px solid #334155;
-            color: #cbd5e1;
-            font-size: 12px;
-        }
-        .btn-slate:hover { background: #334155; }
-
-        .btn-analyze {
-            padding: 9px 16px;
-            border-radius: 11px;
-            background: linear-gradient(90deg, #2563eb, #0891b2);
-            color: #fff;
-            font-size: 13px;
-            font-weight: 600;
-            box-shadow: 0 6px 16px rgba(37, 99, 235, 0.3);
-        }
-        .btn-analyze:hover { filter: brightness(1.1); }
-
-        .btn-icon {
-            width: 40px;
-            height: 40px;
-            border-radius: 11px;
-            padding: 0;
-        }
-
-        .btn-mic-active {
-            border-color: var(--rose) !important;
-            background: rgba(244, 63, 94, 0.2) !important;
-            color: #fda4af !important;
-        }
-        .btn-demo-active {
-            border-color: var(--amber) !important;
-            background: rgba(245, 158, 11, 0.2) !important;
-            color: #fcd34d !important;
-        }
-        .btn-loop-active {
-            background: rgba(6, 182, 212, 0.2) !important;
-            color: #67e8f9 !important;
-            border-color: rgba(6, 182, 212, 0.45) !important;
-        }
-        .btn-eq-active {
-            border-color: rgba(16, 185, 129, 0.65) !important;
-            background: rgba(6, 78, 59, 0.45) !important;
-        }
-
-        select, input[type="number"] {
-            background: #0f172a;
-            border: 1px solid #334155;
-            color: var(--text);
-            border-radius: 10px;
-            padding: 7px 10px;
-            font-size: 12px;
-            font-family: var(--font-sans);
-            outline: none;
-        }
-        select:focus, input[type="number"]:focus { border-color: var(--cyan); }
-
-        /* Range Slider */
-        input[type="range"] {
-            -webkit-appearance: none;
-            appearance: none;
-            background: transparent;
-            cursor: pointer;
-            width: 100%;
-        }
-        input[type="range"]::-webkit-slider-runnable-track {
-            height: 6px;
-            border-radius: 9999px;
-            background: #1e293b;
-        }
-        input[type="range"]::-webkit-slider-thumb {
-            -webkit-appearance: none;
-            appearance: none;
-            height: 16px;
-            width: 16px;
-            border-radius: 50%;
-            background: var(--cyan);
-            margin-top: -5px;
-            box-shadow: 0 0 8px rgba(6, 182, 212, 0.6);
-        }
-
-        /* Main Container & Sections */
-        main {
-            flex: 1;
-            max-width: 1280px;
-            width: 100%;
-            margin: 0 auto;
-            padding: 16px;
-            display: flex;
-            flex-direction: column;
-            gap: 18px;
-        }
-
-        .panel {
-            background: var(--panel);
-            border: 1px solid var(--border);
-            border-radius: 16px;
-            padding: 16px;
-        }
-        .console-glow {
-            box-shadow: 0 0 25px rgba(6, 182, 212, 0.08);
-        }
-
-        .top-grid {
-            display: grid;
-            grid-template-columns: 1fr;
-            gap: 16px;
-        }
-
-        /* Media Player Card */
-        .player-card {
-            display: flex;
-            flex-direction: column;
-            justify-content: space-between;
-            gap: 12px;
-            transition: border-color 0.2s, background-color 0.2s;
-        }
-        .player-card.drag-over {
-            border-color: var(--cyan-light);
-            background: rgba(8, 51, 68, 0.35);
-        }
-        .card-header-row {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 8px;
-        }
-        .section-kicker {
-            font-size: 12px;
-            font-weight: 600;
-            text-transform: uppercase;
-            letter-spacing: 0.04em;
-            color: var(--text-muted);
-            display: flex;
-            align-items: center;
-            gap: 6px;
-        }
-        .badge {
-            font-family: var(--font-mono);
-            font-size: 11px;
-            padding: 3px 8px;
-            border-radius: 6px;
-            background: #1e293b;
-            color: var(--text-muted);
-            border: 1px solid #334155;
-        }
-        .badge-cyan { background: rgba(6,182,212,0.18); color: #67e8f9; border-color: rgba(6,182,212,0.4); }
-        .badge-rose { background: rgba(244,63,94,0.18); color: #fda4af; border-color: rgba(244,63,94,0.45); animation: pulse 1.5s infinite; }
-        .badge-amber { background: rgba(245,158,11,0.18); color: #fcd34d; border-color: rgba(245,158,11,0.45); }
-
-        @keyframes pulse {
-            0%, 100% { opacity: 1; }
-            50% { opacity: 0.55; }
-        }
-
-        #videoWrapper {
-            position: relative;
-            border-radius: 12px;
-            overflow: hidden;
-            background: #000;
-            aspect-ratio: 16 / 9;
-            border: 1px solid #1e293b;
-        }
-        #mediaElement {
-            width: 100%;
-            height: 100%;
-            object-fit: contain;
-        }
-
-        #audioPlaceholder {
-            flex: 1;
-            min-height: 94px;
-            border-radius: 12px;
-            border: 2px dashed rgba(71, 85, 105, 0.8);
-            background: rgba(15, 23, 42, 0.5);
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: center;
-            padding: 16px;
-            text-align: center;
-            cursor: pointer;
-            transition: border-color 0.2s;
-        }
-        #audioPlaceholder:hover { border-color: rgba(6, 182, 212, 0.55); }
-        #fileNameDisplay {
-            font-size: 13px;
-            font-weight: 500;
-            color: #cbd5e1;
-            max-width: 100%;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-            margin-top: 6px;
-        }
-
-        .seek-row {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-        }
-        .time-label {
-            font-family: var(--font-mono);
-            font-size: 11px;
-            color: var(--text-muted);
-            width: 38px;
-            flex-shrink: 0;
-        }
-        .transport-row {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 8px;
-            padding-top: 4px;
-            flex-wrap: wrap;
-        }
-        .transport-left {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-        }
-
-        .led {
-            width: 10px;
-            height: 10px;
-            border-radius: 50%;
-            background: #475569;
-            display: inline-block;
-        }
-        .led-on {
-            background: #34d399;
-            box-shadow: 0 0 8px #34d399;
-        }
-
-        /* Sound Style Selector */
-        .profile-card {
-            display: flex;
-            flex-direction: column;
-            justify-content: space-between;
-            gap: 12px;
-        }
-        #profileDesc {
-            font-size: 12px;
-            color: var(--text-muted);
-            margin-top: 4px;
-            line-height: 1.5;
-        }
-        #styleGrid {
-            display: grid;
-            grid-template-columns: repeat(2, 1fr);
-            gap: 10px;
-        }
-        .style-btn {
-            text-align: left;
-            padding: 10px;
-            border-radius: 12px;
-            border: 1px solid var(--border);
-            background: var(--card);
-            color: #cbd5e1;
-            display: flex;
-            align-items: center;
-            justify-content: flex-start;
-            gap: 10px;
-        }
-        .style-btn:hover { background: #1e293b; border-color: #475569; }
-        .style-btn.active {
-            background: rgba(37, 99, 235, 0.22);
-            border-color: var(--blue);
-            color: #fff;
-            box-shadow: 0 4px 12px rgba(30, 58, 138, 0.25);
-        }
-        .style-icon {
-            width: 32px;
-            height: 32px;
-            border-radius: 8px;
-            background: #1e293b;
-            color: var(--text-muted);
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            flex-shrink: 0;
-        }
-        .style-btn.active .style-icon {
-            background: var(--blue);
-            color: #fff;
-        }
-        .style-text { min-width: 0; }
-        .style-name { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .style-sub { font-size: 11px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-
-        .action-bar {
-            display: flex;
-            flex-wrap: wrap;
-            align-items: center;
-            justify-content: space-between;
-            gap: 10px;
-            padding-top: 10px;
-            border-top: 1px solid rgba(30, 41, 59, 0.9);
-        }
-        .legend-group {
-            display: flex;
-            align-items: center;
-            gap: 12px;
-            font-size: 12px;
-            color: var(--text-muted);
-            flex-wrap: wrap;
-        }
-        .legend-item { display: inline-flex; align-items: center; gap: 5px; }
-        .legend-dot { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
-        .legend-line { width: 12px; height: 3px; border-radius: 2px; display: inline-block; }
-
-        .analyze-controls {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            flex-wrap: wrap;
-        }
-
-        /* RTA Display Section */
-        .rta-toolbar {
-            display: flex;
-            flex-wrap: wrap;
-            align-items: center;
-            justify-content: space-between;
-            gap: 10px;
-            margin-bottom: 12px;
-        }
-        .rta-title-wrap {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            flex-wrap: wrap;
-        }
-        .rta-title {
-            font-size: 15px;
-            font-weight: 700;
-            color: #fff;
-            display: flex;
-            align-items: center;
-            gap: 8px;
-        }
-        .rta-controls {
-            display: flex;
-            flex-wrap: wrap;
-            align-items: center;
-            gap: 6px;
-        }
-        .toggle-pill {
-            padding: 6px 10px;
-            border-radius: 8px;
-            font-size: 12px;
-            border: 1px solid #334155;
-            background: #1e293b;
-            color: var(--text-muted);
-        }
-        .toggle-pill.on-cyan { background: rgba(6,182,212,0.18); color: #67e8f9; border-color: rgba(6,182,212,0.45); }
-        .toggle-pill.on-amber { background: rgba(245,158,11,0.18); color: #fcd34d; border-color: rgba(245,158,11,0.45); }
-        .toggle-pill.on-emerald { background: rgba(16,185,129,0.18); color: #6ee7b7; border-color: rgba(16,185,129,0.45); }
-
-        .zone-bar-grid {
-            display: grid;
-            grid-template-columns: repeat(6, 1fr);
-            gap: 4px;
-            margin-bottom: 8px;
-            text-align: center;
-            font-size: 10px;
-            font-weight: 500;
-        }
-        .zone-pill { padding: 4px 2px; border-radius: 6px; border: 1px solid transparent; }
-
-        #rtaContainer {
-            position: relative;
-            width: 100%;
-            height: 290px;
-            background: #060910;
-            border-radius: 12px;
-            border: 1px solid #1e293b;
-            overflow: hidden;
-            user-select: none;
-        }
-        #rtaCanvas {
-            width: 100%;
-            height: 100%;
-            display: block;
-            cursor: crosshair;
-        }
-        #rtaTooltip {
-            position: absolute;
-            z-index: 10;
-            pointer-events: none;
-            padding: 8px 10px;
-            border-radius: 8px;
-            background: rgba(15, 23, 42, 0.95);
-            border: 1px solid rgba(6, 182, 212, 0.45);
-            font-family: var(--font-mono);
-            font-size: 11px;
-            color: #fff;
-            box-shadow: 0 8px 20px rgba(0,0,0,0.5);
-            line-height: 1.45;
-        }
-
-        #bandEnergyGrid {
-            display: grid;
-            grid-template-columns: repeat(2, 1fr);
-            gap: 8px;
-            margin-top: 12px;
-        }
-        .energy-card {
-            background: rgba(15, 23, 42, 0.8);
-            border: 1px solid #1e293b;
-            border-radius: 10px;
-            padding: 9px 10px;
-        }
-        .energy-top {
-            display: flex;
-            justify-content: space-between;
-            font-size: 11px;
-            margin-bottom: 5px;
-        }
-        .energy-track {
-            width: 100%;
-            height: 6px;
-            background: #1e293b;
-            border-radius: 9999px;
-            overflow: hidden;
-        }
-        .energy-fill {
-            height: 100%;
-            border-radius: 9999px;
-            transition: width 0.08s linear;
-        }
-
-        /* Midas MR16 Section */
-        .mr16-header {
-            display: flex;
-            flex-wrap: wrap;
-            align-items: center;
-            justify-content: space-between;
-            gap: 12px;
-            padding-bottom: 14px;
-            border-bottom: 1px solid #1e293b;
-            margin-bottom: 16px;
-        }
-        .mr16-title {
-            font-size: 17px;
-            font-weight: 700;
-            color: #fff;
-            display: flex;
-            align-items: center;
-            gap: 8px;
-        }
-        .title-accent {
-            width: 8px;
-            height: 22px;
-            border-radius: 9999px;
-            background: var(--blue);
-            display: inline-block;
-        }
-        #mr16SummarySubtitle {
-            font-size: 12.5px;
-            color: var(--text-muted);
-            margin-top: 4px;
-            line-height: 1.45;
-        }
-
-        .tab-bar {
-            display: flex;
-            flex-wrap: wrap;
-            background: #0f172a;
-            padding: 4px;
-            border-radius: 12px;
-            border: 1px solid #1e293b;
-            gap: 4px;
-        }
-        .mr16-tab {
-            padding: 7px 11px;
-            border-radius: 8px;
-            font-size: 12px;
-            background: transparent;
-            color: var(--text-muted);
-        }
-        .mr16-tab:hover { color: #fff; }
-        .mr16-tab.active {
-            background: var(--blue-dark);
-            color: #fff;
-        }
-
-        .peq6-grid {
-            display: grid;
-            grid-template-columns: 1fr;
-            gap: 12px;
-        }
-        .peq4-grid {
-            display: grid;
-            grid-template-columns: 1fr;
-            gap: 12px;
-        }
-        .peq-card {
-            background: var(--card-dark);
-            border: 1px solid #1e293b;
-            border-radius: 12px;
-            padding: 13px;
-        }
-        .peq-card-top {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            margin-bottom: 10px;
-        }
-        .band-num {
-            width: 24px;
-            height: 24px;
-            border-radius: 6px;
-            font-family: var(--font-mono);
-            font-size: 12px;
-            font-weight: 700;
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            color: #fff;
-        }
-        .peq-metrics {
-            display: grid;
-            grid-template-columns: repeat(3, 1fr);
-            gap: 8px;
-            text-align: center;
-            background: rgba(15, 23, 42, 0.9);
-            border: 1px solid rgba(30, 41, 59, 0.9);
-            border-radius: 9px;
-            padding: 8px 6px;
-            font-family: var(--font-mono);
-        }
-        .metric-label { font-size: 10px; color: var(--text-dim); margin-bottom: 2px; }
-        .metric-val { font-size: 13px; font-weight: 700; }
-
-        .tag-boost { padding: 2px 7px; border-radius: 5px; background: rgba(16,185,129,0.16); color: #6ee7b7; font-size: 10px; font-weight: 600; }
-        .tag-cut { padding: 2px 7px; border-radius: 5px; background: rgba(244,63,94,0.16); color: #fda4af; font-size: 10px; font-weight: 600; }
-        .tag-flat { padding: 2px 7px; border-radius: 5px; background: rgba(71,85,105,0.4); color: #94a3b8; font-size: 10px; font-weight: 600; }
-
-        .hpf-box {
-            background: rgba(15, 23, 42, 0.85);
-            border: 1px solid #1e293b;
-            border-radius: 12px;
-            padding: 13px;
-            display: flex;
-            align-items: center;
-            gap: 12px;
-            flex-wrap: wrap;
-            margin-bottom: 14px;
-        }
-        .hpf-badge {
-            padding: 6px 10px;
-            border-radius: 8px;
-            background: rgba(245, 158, 11, 0.18);
-            border: 1px solid rgba(245, 158, 11, 0.4);
-            color: #fcd34d;
-            font-family: var(--font-mono);
-            font-size: 12px;
-            font-weight: 700;
-        }
-
-        /* 31-Band GEQ */
-        .geq-scroll {
-            width: 100%;
-            overflow-x: auto;
-            padding-bottom: 8px;
-        }
-        #geq31Container {
-            min-width: 760px;
-            height: 220px;
-            background: #080c14;
-            border: 1px solid #1e293b;
-            border-radius: 12px;
-            padding: 14px 10px;
-            display: grid;
-            grid-template-columns: repeat(31, minmax(0, 1fr));
-            gap: 4px;
-            align-items: end;
-        }
-        .geq-col {
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            height: 100%;
-            justify-content: space-between;
-        }
-        .geq-val { font-family: var(--font-mono); font-size: 9px; }
-        .geq-track {
-            position: relative;
-            width: 10px;
-            flex: 1;
-            margin: 6px 0;
-            background: #0f172a;
-            border-radius: 9999px;
-            border: 1px solid #1e293b;
-            overflow: hidden;
-        }
-        .geq-zero {
-            position: absolute;
-            top: 50%;
-            left: 0;
-            right: 0;
-            height: 1px;
-            background: #475569;
-        }
-        .geq-fill {
-            position: absolute;
-            left: 0;
-            right: 0;
-            border-radius: 9999px;
-        }
-        .geq-freq {
-            font-family: var(--font-mono);
-            font-size: 9px;
-            color: var(--text-muted);
-            transform: rotate(-45deg);
-            margin-top: 4px;
-            white-space: nowrap;
-        }
-
-        /* Delay Tab */
-        .delay-grid {
-            display: grid;
-            grid-template-columns: 1fr;
-            gap: 16px;
-        }
-        .delay-inputs {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 12px;
-            margin: 14px 0;
-        }
-        .delay-result-box {
-            background: rgba(15, 23, 42, 0.92);
-            border: 1px solid rgba(59, 130, 246, 0.35);
-            border-radius: 12px;
-            padding: 14px;
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-        }
-
-        /* Diagnostics & Tips */
-        .bottom-grid {
-            display: grid;
-            grid-template-columns: 1fr;
-            gap: 16px;
-            margin-top: 18px;
-        }
-        .info-box {
-            background: rgba(15, 23, 42, 0.72);
-            border: 1px solid #1e293b;
-            border-radius: 12px;
-            padding: 15px;
-        }
-        .info-box-blue {
-            background: rgba(23, 37, 84, 0.25);
-            border-color: rgba(59, 130, 246, 0.25);
-        }
-        .info-list {
-            list-style: none;
-            display: flex;
-            flex-direction: column;
-            gap: 10px;
-            margin-top: 10px;
-            font-size: 13px;
-            color: #cbd5e1;
-            line-height: 1.5;
-        }
-        .info-list li {
-            display: flex;
-            align-items: flex-start;
-            gap: 8px;
-        }
-
-        footer {
-            border-top: 1px solid var(--border);
-            padding: 16px;
-            margin-top: 16px;
-            text-align: center;
-            font-size: 12px;
-            color: var(--text-dim);
-        }
-
-        /* Color helpers */
-        .c-cyan { color: #22d3ee; }
-        .c-emerald { color: #34d399; }
-        .c-rose { color: #fb7185; }
-        .c-amber { color: #fbbf24; }
-        .c-blue { color: #60a5fa; }
-        .c-muted { color: var(--text-muted); }
-
-        /* Responsive Breakpoints */
-        @media (min-width: 640px) {
-            main { padding: 20px 24px; }
-            #styleGrid { grid-template-columns: repeat(3, 1fr); }
-            #rtaContainer { height: 350px; }
-            #bandEnergyGrid { grid-template-columns: repeat(3, 1fr); }
-            .peq6-grid { grid-template-columns: repeat(2, 1fr); }
-            .peq4-grid { grid-template-columns: repeat(2, 1fr); }
-            .zone-bar-grid { font-size: 11px; }
-        }
-        @media (min-width: 768px) {
-            #rtaContainer { height: 390px; }
-            #bandEnergyGrid { grid-template-columns: repeat(6, 1fr); }
-            .delay-grid { grid-template-columns: 1fr 1fr; }
-        }
-        @media (min-width: 1024px) {
-            .top-grid { grid-template-columns: 5fr 7fr; }
-            .peq6-grid { grid-template-columns: repeat(3, 1fr); }
-            .peq4-grid { grid-template-columns: repeat(4, 1fr); }
-            .bottom-grid { grid-template-columns: 7fr 5fr; }
-        }
-    </style>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>PRO RTA Analyzer & Midas MR16 EQ</title>
+<style>
+:root{--bg:#090d16;--p:#111827;--c:#0c1220;--bd:#25324a;--t:#e2e8f0;--m:#94a3b8;--cy:#22d3ee;--g:#34d399;--r:#fb7185;--a:#fbbf24;--bl:#60a5fa}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--t);font:14px system-ui,"Noto Sans Thai",Sarabun,sans-serif;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+main{max-width:1200px;margin:auto;padding:12px;display:grid;gap:12px}
+.p{background:var(--p);border:1px solid var(--bd);border-radius:14px;padding:12px}
+h1{font-size:16px}h2{font-size:13px;color:var(--m);margin-bottom:8px}
+button,select,input{font:inherit;color:var(--t);background:#1e293b;border:1px solid #334155;border-radius:10px;padding:8px 11px;min-height:40px}
+button{cursor:pointer}button:active{transform:scale(.97)}button:disabled{opacity:.4}
+.on{background:#1d4ed8;border-color:#3b82f6}.rec{background:#7f1d1d;border-color:#f43f5e}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.sp{justify-content:space-between}
+.g{display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
+.mono{font-family:ui-monospace,Menlo,monospace}.sm{font-size:12px;color:var(--m)}
+#cv{width:100%;height:320px;display:block;background:#060910;border-radius:10px;touch-action:none}
+.card{background:var(--c);border:1px solid #1e293b;border-radius:10px;padding:10px}
+.pos{color:var(--g)}.neg{color:var(--r)}.sub{color:var(--m)}
+#geq{display:flex;gap:3px;overflow-x:auto;height:190px;padding:6px;background:#080c14;border-radius:10px}
+.gc{min-width:22px;flex:1;display:flex;flex-direction:column;align-items:center;justify-content:space-between;font:9px ui-monospace,monospace}
+.gt{position:relative;width:8px;flex:1;margin:4px 0;background:#0f172a;border-radius:9px}
+.gt i{position:absolute;left:0;right:0;border-radius:9px}.gt b{position:absolute;top:50%;left:-3px;right:-3px;height:1px;background:#475569}
+#toast{position:fixed;top:calc(env(safe-area-inset-top) + 10px);left:50%;transform:translateX(-50%);z-index:9;background:#0f172acc;border:1px solid var(--cy);border-radius:10px;padding:9px 14px;opacity:0;transition:.25s;pointer-events:none;max-width:92vw}
+#toast.s{opacity:1}
+.hid{display:none}
+ul{list-style:none;display:grid;gap:7px;font-size:13px;line-height:1.5}
+</style>
 </head>
 <body>
-
-    <div id="toastContainer"></div>
-
-    <!-- Header -->
-    <header>
-        <div class="header-inner">
-            <div class="brand">
-                <div class="brand-icon">
-                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h3l2-7 4 14 3-10 2 5 2-2h4"></path></svg>
-                </div>
-                <div>
-                    <div class="brand-title">
-                        PRO RTA ANALYZER
-                        <span class="brand-badge">MIDAS MR16</span>
-                        <span class="offline-badge">OFFLINE 100%</span>
-                    </div>
-                    <div class="brand-sub">วิเคราะห์ความถี่เสียง 31-Band RTA &amp; แนวทางปรับ EQ</div>
-                </div>
-            </div>
-
-            <div class="header-actions">
-                <label for="mediaUpload" class="btn btn-primary">
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
-                    <span>เปิดไฟล์ เสียง/วิดีโอ</span>
-                </label>
-                <input id="mediaUpload" type="file" accept="audio/*,video/*" class="hidden">
-
-                <button id="btnMic" class="btn-card">
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#fb7185" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" y1="19" x2="12" y2="23"></line><line x1="8" y1="23" x2="16" y2="23"></line></svg>
-                    <span>ไมค์ RTA</span>
-                </button>
-
-                <button id="btnDemo" class="btn-card" title="สร้างเสียงทดสอบ Pink Noise">
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#fbbf24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
-                    <span>เสียงทดสอบ</span>
-                </button>
-
-                <button id="btnExportGithubZip" class="btn-card" style="border-color: rgba(16, 185, 129, 0.45); color: #6ee7b7;" title="ดาวน์โหลดชุดไฟล์โปรเจกต์ (.ZIP) สำหรับอัปขึ้น GitHub สร้าง APK">
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-                    <span>โหลดชุดขึ้น GitHub (.ZIP)</span>
-                </button>
-            </div>
-        </div>
-    </header>
-
-    <main>
-        <!-- Section 1: Source & Target Profile -->
-        <section class="top-grid">
-            <!-- Media Player Card -->
-            <div id="dropZone" class="panel player-card">
-                <div class="card-header-row">
-                    <span class="section-kicker">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#22d3ee" stroke-width="2"><rect x="2" y="2" width="20" height="20" rx="2.18"></rect><line x1="7" y1="2" x2="7" y2="22"></line><line x1="17" y1="2" x2="17" y2="22"></line><line x1="2" y1="12" x2="22" y2="12"></line></svg>
-                        แหล่งสัญญาณ (Source)
-                    </span>
-                    <span id="sourceBadge" class="badge">NO SIGNAL</span>
-                </div>
-
-                <div id="videoWrapper" class="hidden">
-                    <video id="mediaElement" playsinline="" crossorigin="anonymous"></video>
-                </div>
-
-                <div id="audioPlaceholder">
-                    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#64748b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
-                    <p id="fileNameDisplay">แตะเพื่อเลือกไฟล์เสียง (WAV, MP3) หรือวิดีโอ (MP4)</p>
-                    <p style="font-size:11px; color:#64748b; margin-top:3px;">หรือกดปุ่ม "ไมค์ RTA" / "เสียงทดสอบ" ด้านบน</p>
-                </div>
-
-                <div style="display:flex; flex-direction:column; gap:8px;">
-                    <div class="seek-row">
-                        <span id="currentTime" class="time-label">00:00</span>
-                        <input id="seekBar" type="range" min="0" max="100" value="0" step="0.1" disabled="">
-                        <span id="durationTime" class="time-label" style="text-align:right;">00:00</span>
-                    </div>
-
-                    <div class="transport-row">
-                        <div class="transport-left">
-                            <button id="btnPlayPause" class="btn-primary btn-icon" disabled="" aria-label="Play/Pause">
-                                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 3 20 12 6 21 6 3"></polygon></svg>
-                            </button>
-                            <button id="btnStop" class="btn-slate btn-icon" disabled="" aria-label="Stop">
-                                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="4" width="16" height="16" rx="2"></rect></svg>
-                            </button>
-                            <button id="btnLoop" class="btn-slate" style="height:40px;" title="เล่นซ้ำ">
-                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"></polyline><path d="M3 11V9a4 4 0 0 1 4-4h14"></path><polyline points="7 23 3 19 7 15"></polyline><path d="M21 13v2a4 4 0 0 1-4 4H3"></path></svg>
-                                <span>วนซ้ำ</span>
-                            </button>
-                        </div>
-
-                        <button id="btnTogglePreviewEQ" class="btn-slate" style="height:40px;" title="ทดลองฟังเสียงผ่าน EQ ของ MR16">
-                            <span id="eqLed" class="led"></span>
-                            <span>ฟังเสียง EQ: <strong id="eqStatusText">BYPASS</strong></span>
-                        </button>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Target Profile Card -->
-            <div class="panel profile-card">
-                <div>
-                    <h2 class="section-kicker">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#fbbf24" stroke-width="2"><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg>
-                        เลือกแนวเสียงเป้าหมาย (Target Sound Profile)
-                    </h2>
-                    <p id="profileDesc">เบสอุ่นนุ่มนวล ย่านกลางแหลมไม่จัดจ้าน เหมาะกับร้านอาหารเปิดเพลงนานๆ ลูกค้าคุยกันสบายหู</p>
-                </div>
-
-                <div id="styleGrid"></div>
-
-                <div class="action-bar">
-                    <div class="legend-group">
-                        <span class="legend-item"><span class="legend-dot" style="background:#22d3ee;"></span> RTA สด</span>
-                        <span class="legend-item"><span class="legend-line" style="background:#f59e0b;"></span> เฉลี่ย (AVG)</span>
-                        <span class="legend-item"><span class="legend-line" style="background:#10b981;"></span> เป้าหมาย</span>
-                    </div>
-
-                    <div class="analyze-controls">
-                        <select id="micModeSelect" title="เลือกแหล่งไมค์เพื่อป้องกันการดันซับเบสเกินจริง">
-                            <option value="flat">ไมค์ RTA แท้ / ไฟล์เพลง</option>
-                            <option value="dji">DJI Mic 2 (กันดันเบส &lt;50Hz)</option>
-                            <option value="phone">ไมค์มือถือ vivo X200 (&lt;80Hz)</option>
-                        </select>
-                        <button id="btnResetAvg" class="btn-slate">รีเซ็ตค่าเฉลี่ย</button>
-                        <button id="btnAnalyzeMR16" class="btn-analyze">
-                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"></rect><rect x="9" y="9" width="6" height="6"></rect><line x1="9" y1="1" x2="9" y2="4"></line><line x1="15" y1="1" x2="15" y2="4"></line><line x1="9" y1="20" x2="9" y2="23"></line><line x1="15" y1="20" x2="15" y2="23"></line></svg>
-                            <span>วิเคราะห์ค่า EQ บน MR16</span>
-                        </button>
-                    </div>
-                </div>
-            </div>
-        </section>
-
-        <!-- Section 2: 31-Band RTA Spectrum -->
-        <section class="panel console-glow">
-            <div class="rta-toolbar">
-                <div class="rta-title-wrap">
-                    <h2 class="rta-title">
-                        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#22d3ee" stroke-width="2.2"><line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line></svg>
-                        31-Band 1/3 Octave RTA Spectrum
-                    </h2>
-                    <span id="peakFreqBadge" class="badge badge-cyan">Peak: -- Hz (-- dB)</span>
-                </div>
-
-                <div class="rta-controls">
-                    <button id="btnTogglePeak" class="toggle-pill on-cyan">Peak Hold: ON</button>
-                    <button id="btnToggleAvg" class="toggle-pill on-amber">AVG: ON</button>
-                    <button id="btnToggleTarget" class="toggle-pill on-emerald">Target: ON</button>
-                    <select id="smoothingSelect">
-                        <option value="0.65">Fast</option>
-                        <option value="0.82" selected="">Medium</option>
-                        <option value="0.92">Slow</option>
-                    </select>
-                </div>
-            </div>
-
-            <div class="zone-bar-grid">
-                <div class="zone-pill" style="background:rgba(168,85,247,0.15); color:#d8b4fe; border-color:rgba(168,85,247,0.25);">Sub (20-60)</div>
-                <div class="zone-pill" style="background:rgba(59,130,246,0.15); color:#93c5fd; border-color:rgba(59,130,246,0.25);">Bass (60-200)</div>
-                <div class="zone-pill" style="background:rgba(6,182,212,0.15); color:#67e8f9; border-color:rgba(6,182,212,0.25);">Low-Mid (200-500)</div>
-                <div class="zone-pill" style="background:rgba(16,185,129,0.15); color:#6ee7b7; border-color:rgba(16,185,129,0.25);">Mid (500-2k)</div>
-                <div class="zone-pill" style="background:rgba(245,158,11,0.15); color:#fcd34d; border-color:rgba(245,158,11,0.25);">Presence (2k-6k)</div>
-                <div class="zone-pill" style="background:rgba(244,63,94,0.15); color:#fda4af; border-color:rgba(244,63,94,0.25);">Air (6k-20k)</div>
-            </div>
-
-            <div id="rtaContainer">
-                <canvas id="rtaCanvas" width="1075" height="487"></canvas>
-                <div id="rtaTooltip" class="hidden"></div>
-            </div>
-
-            <div id="bandEnergyGrid"></div>
-        </section>
-
-        <!-- Section 3: Midas MR16 EQ & Delay Guide -->
-        <section class="panel">
-            <div class="mr16-header">
-                <div>
-                    <h2 class="mr16-title">
-                        <span class="title-accent"></span>
-                        แนวทางการปรับ EQ &amp; Delay บน Midas MR16
-                    </h2>
-                    <p id="mr16SummarySubtitle">ค่าแนวทางตั้งต้นสำหรับ <strong style="color:#fff;">Warm / ร้านอาหาร</strong> • เปิดเสียง/ไมค์แล้วกด <strong class="c-cyan">"วิเคราะห์ค่า EQ บน MR16"</strong></p>
-                </div>
-
-                <div class="tab-bar">
-                    <button data-tab="main6" class="mr16-tab active">Main LR (6-Band)</button>
-                    <button data-tab="ch4" class="mr16-tab">Channel (4-Band)</button>
-                    <button data-tab="geq31" class="mr16-tab">31-Band GEQ</button>
-                    <button data-tab="delay" class="mr16-tab">คำนวณ Delay</button>
-                </div>
-            </div>
-
-            <!-- Tab 1: 6-Band Main LR -->
-            <div id="tab-main6" class="mr16-tab-content">
-                <div id="peq6Grid" class="peq6-grid"></div>
-            </div>
-
-            <!-- Tab 2: 4-Band Channel -->
-            <div id="tab-ch4" class="mr16-tab-content hidden">
-                <div class="hpf-box">
-                    <div class="hpf-badge">LOW CUT (HPF)</div>
-                    <div>
-                        <div id="ch4HpfValue" class="mono" style="font-size:14px; font-weight:700; color:#fff;">35 Hz (ON)</div>
-                        <div style="font-size:12px; color:#94a3b8;">ตัดความถี่ต่ำเกินจำเป็นเพื่อลดอาการลำโพงกระพือและเพิ่ม Headroom</div>
-                    </div>
-                </div>
-                <div id="peq4Grid" class="peq4-grid"></div>
-            </div>
-
-            <!-- Tab 3: 31-Band GEQ -->
-            <div id="tab-geq31" class="mr16-tab-content hidden">
-                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px; font-size:12px; color:#94a3b8;">
-                    <span>ใส่ใน FX Slot 1-4 (เลือก <strong style="color:#93c5fd;">TruEQ</strong> หรือ <strong style="color:#93c5fd;">Dual GEQ</strong> แล้ว Insert เข้า Main LR)</span>
-                    <button id="btnCopyGEQ" class="btn-slate" style="color:#67e8f9;">คัดลอกค่า EQ</button>
-                </div>
-                <div class="geq-scroll">
-                    <div id="geq31Container"></div>
-                </div>
-            </div>
-
-            <!-- Tab 4: Delay Calculator -->
-            <div id="tab-delay" class="mr16-tab-content hidden">
-                <div class="delay-grid">
-                    <div class="peq-card">
-                        <h3 style="font-size:14px; color:#67e8f9; font-weight:600;">คำนวณค่า Output Delay สำหรับ Midas MR16</h3>
-                        <div class="delay-inputs">
-                            <div>
-                                <label for="delayDistInput" style="display:block; font-size:12px; color:#94a3b8; margin-bottom:5px;">ระยะห่างลำโพง (เมตร)</label>
-                                <input id="delayDistInput" type="number" step="0.1" min="0" max="100" value="5.0" class="mono" style="width:100%; font-size:14px;">
-                            </div>
-                            <div>
-                                <label for="delayTempInput" style="display:block; font-size:12px; color:#94a3b8; margin-bottom:5px;">อุณหภูมิในร้าน (°C)</label>
-                                <input id="delayTempInput" type="number" step="1" min="15" max="45" value="28" class="mono" style="width:100%; font-size:14px;">
-                            </div>
-                        </div>
-                        <div class="delay-result-box">
-                            <div>
-                                <div style="font-size:11px; color:#94a3b8;">ค่าที่กรอกในหน้า Output Delay (MR16)</div>
-                                <div id="delayResultMs" class="mono c-cyan" style="font-size:26px; font-weight:700; margin-top:4px;">14.4 ms</div>
-                            </div>
-                            <div class="mono" style="text-align:right; font-size:12px; color:#94a3b8;">
-                                <div>ความเร็วเสียง</div>
-                                <div id="delaySpeedText" style="color:#e2e8f0; font-weight:600; margin-top:2px;">348.3 m/s</div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="info-box" style="font-size:12.5px; color:#cbd5e1; line-height:1.6;">
-                        <h3 style="font-size:14px; color:#fcd34d; font-weight:600; margin-bottom:8px;">วิธีเช็กเฟสและตั้ง Delay หน้างานในร้าน</h3>
-                        <p style="margin-bottom:8px;"><strong>1. ลำโพงเสริมตามโซนโต๊ะ:</strong> วัดระยะจากตู้ Main ด้านหน้าไปถึงตู้เสริม แล้วกรอกค่า <span class="c-cyan">ms</span> ลงในหน้า Output Delay ของช่อง Bus ตู้เสริม เพื่อให้เสียงมาถึงพร้อมกันไม่ก้อง</p>
-                        <p><strong>2. จูนเฟสซับเบสกับกลางแหลม:</strong> เปิด Pink Noise หรือเพลงที่มีเบส ลองกดปุ่ม <strong>Polarity (Ø)</strong> หรือปรับ Delay ทีละ <span class="c-cyan">0.5 - 1.0 ms</span> จุดที่กราฟช่วง 80-100Hz พุ่งสูงและเบสแน่นที่สุดคือเฟสตรงกัน</p>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Smart Diagnosis & MR16 Tips -->
-            <div class="bottom-grid">
-                <div class="info-box">
-                    <h3 style="font-size:14px; color:#67e8f9; font-weight:600;">บทวิเคราะห์ย่านความถี่ &amp; คำแนะนำเฉพาะจุด</h3>
-                    <ul id="diagnosticList" class="info-list"></ul>
-                </div>
-
-                <div class="info-box info-box-blue">
-                    <h3 style="font-size:14px; color:#93c5fd; font-weight:600;">ทริคการใช้งานบน Midas MR16 (M Air / Mixing Station)</h3>
-                    <ul class="info-list" style="font-size:12.5px;">
-                        <li><strong class="c-blue">1.</strong><span><strong>ตั้งค่า RTA Overlay:</strong> ในแอป M Air ไปที่หน้า EQ กดปุ่ม RTA เลือกโหมด <strong>POST EQ</strong> เพื่อดูผลลัพธ์จริงหลังปรับ และใช้หาความถี่ไมค์หอน</span></li>
-                        <li><strong class="c-blue">2.</strong><span><strong>Cut ก่อน Boost:</strong> ใช้ค่า <strong>Q แคบ (3.0 - 6.0)</strong> เมื่อ <em>ลด (Cut)</em> ย่านบวมหรือหอน และใช้ <strong>Q กว้าง (0.8 - 1.8)</strong> เมื่อ <em>เพิ่ม (Boost)</em> เนื้อเสียง</span></li>
-                        <li><strong class="c-blue">3.</strong><span><strong>ใช้งานร่วมกับ Wi-Fi มิกเซอร์:</strong> แอปนี้ทำงานแบบออฟไลน์ 100% สามารถต่อ Wi-Fi ของ MR16 แล้วสลับหน้าจอดูกราฟและจูนเสียงได้ทันทีโดยไม่ต้องใช้เน็ต</span></li>
-                    </ul>
-                </div>
-            </div>
-        </section>
-    </main>
-
-    <footer>
-        RTA Audio Frequency Analyzer &amp; Midas MR16 EQ Assistant (Offline Edition) • ประมวลผลบนเครื่องของคุณ 100%
-    </footer>
-
-    <script>
-        const ISO_BANDS = [
-            20, 25, 31.5, 40, 50, 63, 80, 100, 125, 160,
-            200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600,
-            2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000
-        ];
-
-        const ISO_LABELS = [
-            '20', '25', '31.5', '40', '50', '63', '80', '100', '125', '160',
-            '200', '250', '315', '400', '500', '630', '800', '1k', '1.25k', '1.6k',
-            '2k', '2.5k', '3.15k', '4k', '5k', '6.3k', '8k', '10k', '12.5k', '16k', '20k'
-        ];
-
-        const FREQ_ZONES = [
-            { id: 'sub', name: 'Sub-Bass', range: '20-60 Hz', indices: [0,1,2,3,4], color: '#a855f7', mr16Freq: 50, mr16Type: 'LShv', q: 1.0 },
-            { id: 'bass', name: 'Bass / Punch', range: '63-160 Hz', indices: [5,6,7,8,9], color: '#3b82f6', mr16Freq: 100, mr16Type: 'PEQ', q: 1.4 },
-            { id: 'lowmid', name: 'Low-Mid / Mud', range: '200-500 Hz', indices: [10,11,12,13,14], color: '#06b6d4', mr16Freq: 315, mr16Type: 'PEQ', q: 2.2 },
-            { id: 'mid', name: 'Mid / Body', range: '630-1.6k Hz', indices: [15,16,17,18,19], color: '#10b981', mr16Freq: 1000, mr16Type: 'PEQ', q: 1.8 },
-            { id: 'presence', name: 'Presence', range: '2k-5k Hz', indices: [20,21,22,23,24], color: '#f59e0b', mr16Freq: 3150, mr16Type: 'PEQ', q: 1.6 },
-            { id: 'air', name: 'Brilliance / Air', range: '6.3k-20k Hz', indices: [25,26,27,28,29,30], color: '#f43f5e', mr16Freq: 10000, mr16Type: 'HShv', q: 0.9 }
-        ];
-
-        const SOUND_PROFILES = {
-            flat: {
-                id: 'flat', name: 'Flat / Reference', thName: 'มาตรฐาน (Flat)', icon: '⚖️',
-                desc: 'เสียงเที่ยงตรง สมดุลทุกย่านความถี่ เหมาะสำหรับเช็กระบบ PA เริ่มต้นและงานอ้างอิง',
-                hpf: 30,
-                targetCurve: [-4,-2,-1,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,-0.5,-1,-1.5,-2.5,-4],
-                defaultTips: [
-                    'เน้นความสมดุลระหว่างย่านต่ำ กลาง และแหลม ไม่เน้นย่านใดเป็นพิเศษ',
-                    'เปิด Low Cut (HPF) ที่ 30Hz บน Main LR เพื่อป้องกันซับวูฟเฟอร์ทำงานหนักเกินไป'
-                ]
-            },
-            liveband: {
-                id: 'liveband', name: 'Live Band / Rock', thName: 'ดนตรีสด แน่นกระชับ', icon: '🎸',
-                desc: 'กระเดื่องและเบสกระชับ (63-100Hz) คัทย่านอู้ (250-400Hz) ดันเสียงร้องและกีตาร์ให้พุ่งชัด (2.5-4kHz)',
-                hpf: 35,
-                targetCurve: [-4,-1,1,2.5,3,3.5,3,2,0.5,-0.5, -1.5,-2.5,-2.5,-1.5,-0.5,0,0,0.5,1,1.5, 2,2.5,2.5,2,1.5,1,0.5,0,-1,-2,-3.5],
-                defaultTips: [
-                    'ลดย่าน 250-315Hz ลงประมาณ 2-3 dB จะช่วยให้เสียงวงดนตรีสะอาดและแยกชิ้นดนตรีชัดขึ้น',
-                    'เพิ่ม 63-80Hz เล็กน้อยเพื่อให้กระเดื่อง (Kick) มีแรงปะทะ (Punch) ชัดเจน'
-                ]
-            },
-            morlam: {
-                id: 'morlam', name: 'ลูกทุ่ง / หมอลำ', thName: 'เบสแน่น ซาวด์พุ่ง', icon: '🥁',
-                desc: 'เน้นซับเบสลูกโตกระแทกอก (50-80Hz) เคลียร์ย่านกลางต่ำที่บวม และเปิดเสียงพิณ แคน ฉิ่ง แฉ ให้ใสพุ่ง (3-8kHz)',
-                hpf: 32,
-                targetCurve: [-3,0,2.5,4,5,5,4,2,0,-1.5, -2.5,-3.5,-3,-2,-1,0,0.5,1,1.5,2, 2.5,3,3.5,3.5,3,2.5,2,1.5,0.5,-1,-3],
-                defaultTips: [
-                    'ย่าน 50-63Hz คือหัวใจของเบสลูกโต ส่วน 80-100Hz คือหัวกระเดื่อง ระวังอย่าดันเกิน +5 dB จน Clip',
-                    'คัทย่าน 250-400Hz เพื่อเปิดพื้นที่ให้เสียงเบสและเสียงร้องไม่ตีกัน',
-                    'เพิ่ม 3.15k-6.3kHz ให้เสียงเครื่องดนตรีและเสียงร้องพุ่งชัด (ระวังไมค์หอนที่ 2.5k-4kHz)'
-                ]
-            },
-            edm: {
-                id: 'edm', name: 'EDM / Dance', thName: 'ซับลึก ประกายแหลม', icon: '💿',
-                desc: 'ซับเบสลึกหนักแน่น (35-63Hz) ย่านกลางนุ่มนวลไม่บาดหู และปลายแหลมระยิบระยับ (10-16kHz)',
-                hpf: 28,
-                targetCurve: [-1,1.5,3.5,5,5.5,4.5,3,1.5,0,-1, -2,-2.5,-2,-1.5,-1,-0.5,-0.5,0,0,0.5, 1,1.5,1.5,2,2.5,3,3.5,3.5,2.5,1,-1.5],
-                defaultTips: [
-                    'เน้น Sub-Bass ที่ 40-50Hz ให้ลึกและนุ่ม ระวังอย่าให้ย่าน 125-250Hz บวม',
-                    'ใช้ High Shelf ที่ 10kHz เพิ่ม +2 ถึง +3 dB เพื่อให้เสียงปลายแหลมมีมิติ'
-                ]
-            },
-            vocal: {
-                id: 'vocal', name: 'Vocal / พูด', thName: 'เสียงร้อง / พิธีกร', icon: '🎤',
-                desc: 'ตัดย่านต่ำกันเสียงลม/หึ่ง (HPF 80-100Hz) เน้นความชัดเจนของถ้อยคำ (2-4kHz) และลดโอกาสไมค์หอน',
-                hpf: 90,
-                targetCurve: [-12,-10,-8,-6,-4,-2,-1,0,0.5,0, -1,-2,-2,-1.5,-0.5,0,0.5,1,1.5,2, 2.5,2.5,2,1.5,1,1,0.5,0,-1,-2,-4],
-                defaultTips: [
-                    'เปิด Low Cut (HPF) ที่ 80-100Hz บนแชนแนลไมค์ เพื่อตัดเสียงลมและลดความอู้',
-                    'หากเสียงร้องขึ้นจมูก (Nasal) ให้ลดย่าน 800Hz-1kHz ประมาณ 2-3 dB',
-                    'ย่าน 2.5k-4kHz ช่วยให้คำพูดชัด แต่หากแหลมบาดหูให้ลดช่วง 4k-6.3kHz'
-                ]
-            },
-            warm: {
-                id: 'warm', name: 'Warm / ร้านอาหาร', thName: 'นุ่มนวล ฟังสบาย', icon: '☕',
-                desc: 'เบสอุ่นนุ่มนวล ย่านกลางแหลมไม่จัดจ้าน เหมาะกับร้านอาหารเปิดเพลงนานๆ ลูกค้าคุยกันสบายหู',
-                hpf: 35,
-                targetCurve: [-3,-1,1,2,2.5,2.5,2,1.5,1,0.5, 0,-0.5,-0.5,0,0,0,0,-0.5,-0.5,-1, -1.5,-2,-2,-1.5,-1,-0.5,0,0,-0.5,-1.5,-3],
-                defaultTips: [
-                    'ลดความจัดจ้านในช่วง 2k-4kHz ลงประมาณ 1.5-2.5 dB ช่วยให้ลูกค้านั่งคุยกันรู้เรื่องและไม่ล้าหู',
-                    'เติมความอบอุ่นเล็กน้อยช่วง 63-125Hz เพื่อเนื้อเสียงที่เต็มอิ่มแม้เปิดเบาๆ'
-                ]
-            }
-        };
-
-        const state = {
-            audioCtx: null, analyser: null, sourceNode: null, mediaSourceNode: null,
-            micStream: null, demoNodes: null, eqFilters: [], isEQActive: false,
-            sourceType: 'none', isPlaying: false, activeProfile: 'warm',
-            activeMR16Tab: 'main6', micMode: 'flat',
-            bandValues: new Float32Array(31).fill(-90),
-            peakValues: new Float32Array(31).fill(-90),
-            peakHoldCounters: new Float32Array(31).fill(0),
-            avgValues: new Float32Array(31).fill(-90),
-            avgSampleCount: 0,
-            showPeak: true, showAvg: true, showTarget: true, smoothing: 0.82,
-            hoverBandIndex: -1,
-            currentPEQ6: [], currentPEQ4: [], currentGEQ31: new Array(31).fill(0),
-            currentHPF: 35, hasAnalyzedAudio: false
-        };
-
-        const els = {
-            mediaUpload: document.getElementById('mediaUpload'),
-            dropZone: document.getElementById('dropZone'),
-            mediaElement: document.getElementById('mediaElement'),
-            videoWrapper: document.getElementById('videoWrapper'),
-            audioPlaceholder: document.getElementById('audioPlaceholder'),
-            fileNameDisplay: document.getElementById('fileNameDisplay'),
-            sourceBadge: document.getElementById('sourceBadge'),
-            btnPlayPause: document.getElementById('btnPlayPause'),
-            btnStop: document.getElementById('btnStop'),
-            btnLoop: document.getElementById('btnLoop'),
-            btnMic: document.getElementById('btnMic'),
-            btnDemo: document.getElementById('btnDemo'),
-            btnExportGithubZip: document.getElementById('btnExportGithubZip'),
-            seekBar: document.getElementById('seekBar'),
-            currentTime: document.getElementById('currentTime'),
-            durationTime: document.getElementById('durationTime'),
-            btnTogglePreviewEQ: document.getElementById('btnTogglePreviewEQ'),
-            eqLed: document.getElementById('eqLed'),
-            eqStatusText: document.getElementById('eqStatusText'),
-            styleGrid: document.getElementById('styleGrid'),
-            profileDesc: document.getElementById('profileDesc'),
-            btnResetAvg: document.getElementById('btnResetAvg'),
-            btnAnalyzeMR16: document.getElementById('btnAnalyzeMR16'),
-            rtaContainer: document.getElementById('rtaContainer'),
-            rtaCanvas: document.getElementById('rtaCanvas'),
-            rtaTooltip: document.getElementById('rtaTooltip'),
-            peakFreqBadge: document.getElementById('peakFreqBadge'),
-            btnTogglePeak: document.getElementById('btnTogglePeak'),
-            btnToggleAvg: document.getElementById('btnToggleAvg'),
-            btnToggleTarget: document.getElementById('btnToggleTarget'),
-            smoothingSelect: document.getElementById('smoothingSelect'),
-            bandEnergyGrid: document.getElementById('bandEnergyGrid'),
-            peq6Grid: document.getElementById('peq6Grid'),
-            peq4Grid: document.getElementById('peq4Grid'),
-            ch4HpfValue: document.getElementById('ch4HpfValue'),
-            geq31Container: document.getElementById('geq31Container'),
-            diagnosticList: document.getElementById('diagnosticList'),
-            mr16SummarySubtitle: document.getElementById('mr16SummarySubtitle'),
-            btnCopyGEQ: document.getElementById('btnCopyGEQ'),
-            micModeSelect: document.getElementById('micModeSelect'),
-            delayDistInput: document.getElementById('delayDistInput'),
-            delayTempInput: document.getElementById('delayTempInput'),
-            delayResultMs: document.getElementById('delayResultMs'),
-            delaySpeedText: document.getElementById('delaySpeedText'),
-            toastContainer: document.getElementById('toastContainer')
-        };
-
-        const ctx = els.rtaCanvas.getContext('2d');
-        let fftData = null;
-
-        function showToast(message, type = 'info') {
-            const toast = document.createElement('div');
-            toast.className = `toast toast-${type}`;
-            toast.textContent = message;
-            els.toastContainer.appendChild(toast);
-            requestAnimationFrame(() => toast.classList.add('show'));
-            setTimeout(() => {
-                toast.classList.remove('show');
-                setTimeout(() => toast.remove(), 300);
-            }, 3200);
-        }
-
-        function formatTime(sec) {
-            if (!isFinite(sec) || sec < 0) return '00:00';
-            const m = Math.floor(sec / 60);
-            const s = Math.floor(sec % 60);
-            return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-        }
-
-        function clamp(v, min, max) { return Math.max(min, Math.min(max, v)); }
-
-        function formatFreq(hz) {
-            return hz >= 1000 ? `${(hz / 1000).toFixed(hz % 1000 === 0 ? 0 : 2)} kHz` : `${hz} Hz`;
-        }
-
-        // Web Audio API Setup
-        function initAudioContext() {
-            if (!state.audioCtx) {
-                const AC = window.AudioContext || window.webkitAudioContext;
-                state.audioCtx = new AC();
-                state.analyser = state.audioCtx.createAnalyser();
-                state.analyser.fftSize = 8192;
-                state.analyser.smoothingTimeConstant = state.smoothing;
-                state.analyser.minDecibels = -90;
-                state.analyser.maxDecibels = -10;
-                fftData = new Float32Array(state.analyser.frequencyBinCount);
-
-                state.eqFilters = FREQ_ZONES.map((zone) => {
-                    const f = state.audioCtx.createBiquadFilter();
-                    f.type = zone.mr16Type === 'LShv' ? 'lowshelf' : (zone.mr16Type === 'HShv' ? 'highshelf' : 'peaking');
-                    f.frequency.value = zone.mr16Freq;
-                    f.Q.value = zone.q;
-                    f.gain.value = 0;
-                    return f;
-                });
-
-                for (let i = 0; i < state.eqFilters.length - 1; i++) {
-                    state.eqFilters[i].connect(state.eqFilters[i + 1]);
-                }
-                state.eqFilters[state.eqFilters.length - 1].connect(state.analyser);
-                state.analyser.connect(state.audioCtx.destination);
-            }
-            if (state.audioCtx.state === 'suspended') state.audioCtx.resume();
-        }
-
-        function disconnectCurrentSource() {
-            if (state.demoNodes) {
-                state.demoNodes.forEach(n => {
-                    try { if (n.stop) n.stop(); if (n.disconnect) n.disconnect(); } catch (e) {}
-                });
-                state.demoNodes = null;
-                els.btnDemo.classList.remove('btn-demo-active');
-            }
-            if (state.micStream) {
-                state.micStream.getTracks().forEach(t => t.stop());
-                state.micStream = null;
-                if (state.sourceNode) {
-                    try { state.sourceNode.disconnect(); } catch (e) {}
-                    state.sourceNode = null;
-                }
-                els.btnMic.classList.remove('btn-mic-active');
-                if (state.analyser && state.audioCtx) {
-                    try { state.analyser.connect(state.audioCtx.destination); } catch (e) {}
-                }
-            }
-            if (!els.mediaElement.paused) els.mediaElement.pause();
-        }
-
-        function applyFiltersToAudioGraph() {
-            if (!state.audioCtx || state.eqFilters.length === 0) return;
-            const now = state.audioCtx.currentTime;
-            state.currentPEQ6.forEach((b, idx) => {
-                const f = state.eqFilters[idx];
-                if (!f) return;
-                f.frequency.setTargetAtTime(b.freq, now, 0.05);
-                f.Q.setTargetAtTime(b.q, now, 0.05);
-                f.gain.setTargetAtTime(state.isEQActive ? b.gain : 0, now, 0.05);
-            });
-        }
-
-        function handleFileLoad(file) {
-            if (!file) return;
-            const isVideo = file.type.startsWith('video/');
-            const isAudio = file.type.startsWith('audio/');
-            if (!isVideo && !isAudio) {
-                showToast('กรุณาเลือกไฟล์เสียง (WAV, MP3) หรือวิดีโอ (MP4)', 'error');
-                return;
-            }
-            try {
-                initAudioContext();
-                disconnectCurrentSource();
-                els.mediaElement.src = URL.createObjectURL(file);
-                els.mediaElement.load();
-
-                if (!state.mediaSourceNode) {
-                    state.mediaSourceNode = state.audioCtx.createMediaElementSource(els.mediaElement);
-                }
-                try { state.mediaSourceNode.disconnect(); } catch (e) {}
-                state.mediaSourceNode.connect(state.eqFilters[0]);
-
-                state.sourceType = 'file';
-                resetRtaAverages();
-                els.fileNameDisplay.textContent = file.name;
-                els.sourceBadge.textContent = isVideo ? 'VIDEO FILE' : 'AUDIO FILE';
-                els.sourceBadge.className = 'badge badge-cyan';
-
-                els.videoWrapper.classList.toggle('hidden', !isVideo);
-                els.audioPlaceholder.classList.toggle('hidden', isVideo);
-                els.btnPlayPause.disabled = false;
-                els.btnStop.disabled = false;
-                els.seekBar.disabled = false;
-
-                els.mediaElement.play().then(() => {
-                    state.isPlaying = true;
-                    updatePlayPauseIcon();
-                    showToast(`กำลังเล่น: ${file.name}`, 'success');
-                }).catch(() => showToast('โหลดไฟล์แล้ว กด Play เพื่อเริ่ม', 'info'));
-            } catch (e) {
-                showToast('ไม่สามารถเปิดไฟล์นี้ได้', 'error');
-            }
-        }
-
-        async function toggleMicrophone() {
-            if (state.sourceType === 'mic') {
-                disconnectCurrentSource();
-                state.sourceType = 'none';
-                state.isPlaying = false;
-                els.sourceBadge.textContent = 'NO SIGNAL';
-                els.sourceBadge.className = 'badge';
-                showToast('ปิดไมค์ RTA แล้ว', 'info');
-                return;
-            }
-            try {
-                initAudioContext();
-                disconnectCurrentSource();
-                const stream = await navigator.mediaDevices.getUserMedia({
-                    audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
-                });
-                state.micStream = stream;
-                state.sourceNode = state.audioCtx.createMediaStreamSource(stream);
-                try { state.analyser.disconnect(state.audioCtx.destination); } catch (e) {}
-                state.sourceNode.connect(state.analyser);
-
-                state.sourceType = 'mic';
-                state.isPlaying = true;
-                resetRtaAverages();
-
-                els.btnMic.classList.add('btn-mic-active');
-                els.sourceBadge.textContent = 'LIVE MIC RTA';
-                els.sourceBadge.className = 'badge badge-rose';
-                els.videoWrapper.classList.add('hidden');
-                els.audioPlaceholder.classList.remove('hidden');
-                els.fileNameDisplay.textContent = 'กำลังรับสัญญาณสดจากไมโครโฟน (ปิดลำโพงกันหอน)';
-                showToast('เปิดโหมด Live Mic RTA สำเร็จ', 'success');
-            } catch (e) {
-                showToast('ไม่สามารถเข้าถึงไมโครโฟนได้ กรุณาอนุญาตสิทธิ์ไมค์', 'error');
-            }
-        }
-
-        function toggleDemoSignal() {
-            if (state.sourceType === 'demo') {
-                disconnectCurrentSource();
-                state.sourceType = 'none';
-                state.isPlaying = false;
-                els.sourceBadge.textContent = 'NO SIGNAL';
-                els.sourceBadge.className = 'badge';
-                showToast('ปิดเสียงทดสอบแล้ว', 'info');
-                return;
-            }
-            try {
-                initAudioContext();
-                disconnectCurrentSource();
-                const bufferSize = state.audioCtx.sampleRate * 4;
-                const buffer = state.audioCtx.createBuffer(1, bufferSize, state.audioCtx.sampleRate);
-                const out = buffer.getChannelData(0);
-                let b0=0,b1=0,b2=0,b3=0,b4=0,b5=0,b6=0;
-                for (let i = 0; i < bufferSize; i++) {
-                    const w = Math.random() * 2 - 1;
-                    b0 = 0.99886*b0 + w*0.0555179; b1 = 0.99332*b1 + w*0.0750759;
-                    b2 = 0.96900*b2 + w*0.1538520; b3 = 0.86650*b3 + w*0.3104856;
-                    b4 = 0.55000*b4 + w*0.5329522; b5 = -0.7616*b5 - w*0.0168980;
-                    out[i] = (b0+b1+b2+b3+b4+b5+b6 + w*0.5362) * 0.05;
-                    b6 = w * 0.115926;
-                }
-                const src = state.audioCtx.createBufferSource();
-                src.buffer = buffer; src.loop = true;
-
-                const mud = state.audioCtx.createBiquadFilter();
-                mud.type = 'peaking'; mud.frequency.value = 280; mud.Q.value = 1.8; mud.gain.value = 5.5;
-                const dull = state.audioCtx.createBiquadFilter();
-                dull.type = 'highshelf'; dull.frequency.value = 6000; dull.gain.value = -4.0;
-                const gain = state.audioCtx.createGain(); gain.gain.value = 0.65;
-
-                src.connect(mud); mud.connect(dull); dull.connect(gain); gain.connect(state.eqFilters[0]);
-                src.start();
-
-                state.demoNodes = [src, mud, dull, gain];
-                state.sourceType = 'demo';
-                state.isPlaying = true;
-                resetRtaAverages();
-
-                els.btnDemo.classList.add('btn-demo-active');
-                els.sourceBadge.textContent = 'TEST SIGNAL';
-                els.sourceBadge.className = 'badge badge-amber';
-                els.videoWrapper.classList.add('hidden');
-                els.audioPlaceholder.classList.remove('hidden');
-                els.fileNameDisplay.textContent = 'กำลังเล่น Pink Noise ทดสอบ (จำลองห้องที่ยังไม่ได้จูน EQ)';
-                showToast('เริ่มเล่นเสียงทดสอบแล้ว ลองกด "วิเคราะห์ค่า EQ บน MR16"', 'success');
-            } catch (e) {
-                showToast('ไม่สามารถสร้างเสียงทดสอบได้', 'error');
-            }
-        }
-
-        function resetRtaAverages() {
-            state.bandValues.fill(-90);
-            state.peakValues.fill(-90);
-            state.avgValues.fill(-90);
-            state.avgSampleCount = 0;
-            state.hasAnalyzedAudio = false;
-        }
-
-        function updatePlayPauseIcon() {
-            els.btnPlayPause.innerHTML = state.isPlaying
-                ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>'
-                : '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 3 20 12 6 21 6 3"/></svg>';
-        }
-
-        // 31-Band RTA Math
-        function compute31Bands() {
-            if (!state.analyser || !state.isPlaying) {
-                for (let i = 0; i < 31; i++) {
-                    state.bandValues[i] = Math.max(-90, state.bandValues[i] - 1.5);
-                    if (state.peakHoldCounters[i] > 0) state.peakHoldCounters[i]--;
-                    else state.peakValues[i] = Math.max(-90, state.peakValues[i] - 0.6);
-                }
-                return;
-            }
-
-            state.analyser.getFloatFrequencyData(fftData);
-            const sr = state.audioCtx.sampleRate;
-            const bins = state.analyser.frequencyBinCount;
-            const freqPerBin = sr / (bins * 2);
-            const octFactor = Math.pow(2, 1 / 6);
-
-            let maxDb = -90, maxIdx = -1;
-
-            for (let i = 0; i < 31; i++) {
-                const cf = ISO_BANDS[i];
-                const lo = clamp(Math.floor((cf / octFactor) / freqPerBin), 1, bins - 1);
-                const hi = clamp(Math.ceil((cf * octFactor) / freqPerBin), lo, bins - 1);
-
-                let sumP = 0, cnt = 0;
-                for (let b = lo; b <= hi; b++) {
-                    const db = fftData[b];
-                    if (isFinite(db) && db > -120) { sumP += Math.pow(10, db / 10); cnt++; }
-                }
-
-                let bandDb = cnt > 0 ? 10 * Math.log10(sumP / cnt) : -90;
-                const tilt = Math.log2(cf / 1000) * 3.0;
-                bandDb = clamp(bandDb + tilt + 16, -90, 0);
-                state.bandValues[i] = bandDb;
-
-                if (bandDb >= state.peakValues[i]) {
-                    state.peakValues[i] = bandDb;
-                    state.peakHoldCounters[i] = 45;
-                } else if (state.peakHoldCounters[i] > 0) {
-                    state.peakHoldCounters[i]--;
-                } else {
-                    state.peakValues[i] = Math.max(bandDb, state.peakValues[i] - 0.35);
-                }
-
-                if (bandDb > -78) {
-                    if (state.avgSampleCount === 0) state.avgValues[i] = bandDb;
-                    else {
-                        const a = Math.max(0.015, 1 / (state.avgSampleCount + 1));
-                        state.avgValues[i] = state.avgValues[i] * (1 - a) + bandDb * a;
-                    }
-                }
-                if (bandDb > maxDb) { maxDb = bandDb; maxIdx = i; }
-            }
-
-            if (maxDb > -75) {
-                state.avgSampleCount++;
-                els.peakFreqBadge.textContent = `Peak: ${ISO_LABELS[maxIdx]} Hz (${maxDb.toFixed(1)} dB)`;
-            }
-        }
-
-        function resizeCanvas() {
-            const rect = els.rtaContainer.getBoundingClientRect();
-            const dpr = window.devicePixelRatio || 1;
-            els.rtaCanvas.width = rect.width * dpr;
-            els.rtaCanvas.height = rect.height * dpr;
-            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        }
-
-        function drawRTA() {
-            const w = els.rtaContainer.clientWidth;
-            const h = els.rtaContainer.clientHeight;
-            if (w === 0 || h === 0) return;
-
-            const padL = 38, padR = 12, padT = 16, padB = 28;
-            const plotW = w - padL - padR;
-            const plotH = h - padT - padB;
-
-            ctx.fillStyle = '#060910';
-            ctx.fillRect(0, 0, w, h);
-
-            const minDb = -80, maxDb = 0;
-            const dbToY = (db) => padT + plotH * (1 - (clamp(db, minDb, maxDb) - minDb) / (maxDb - minDb));
-
-            ctx.font = '10px monospace';
-            ctx.textAlign = 'right';
-            ctx.textBaseline = 'middle';
-            for (let db = 0; db >= -80; db -= 10) {
-                const y = dbToY(db);
-                ctx.strokeStyle = db === -30 ? 'rgba(148,163,184,0.25)' : 'rgba(51,65,85,0.35)';
-                ctx.lineWidth = 1;
-                ctx.beginPath();
-                ctx.moveTo(padL, y);
-                ctx.lineTo(w - padR, y);
-                ctx.stroke();
-                ctx.fillStyle = '#64748b';
-                ctx.fillText(`${db}`, padL - 6, y);
-            }
-
-            const slotW = plotW / 31;
-            const barW = Math.max(3, slotW * 0.72);
-            const skipLabel = w < 600;
-
-            for (let i = 0; i < 31; i++) {
-                const cx = padL + i * slotW + slotW / 2;
-                const x = cx - barW / 2;
-
-                if (i === state.hoverBandIndex) {
-                    ctx.fillStyle = 'rgba(6,182,212,0.14)';
-                    ctx.fillRect(padL + i * slotW, padT, slotW, plotH);
-                }
-
-                const by = dbToY(state.bandValues[i]);
-                const bh = Math.max(0, padT + plotH - by);
-                if (bh > 1) {
-                    const g = ctx.createLinearGradient(0, padT, 0, padT + plotH);
-                    g.addColorStop(0.0, '#f43f5e');
-                    g.addColorStop(0.22, '#f59e0b');
-                    g.addColorStop(0.55, '#06b6d4');
-                    g.addColorStop(1.0, '#1e3a8a');
-                    ctx.fillStyle = g;
-                    ctx.fillRect(x, by, barW, bh);
-                }
-
-                if (state.showPeak && state.peakValues[i] > -79) {
-                    ctx.fillStyle = '#38bdf8';
-                    ctx.fillRect(x, dbToY(state.peakValues[i]) - 2, barW, 2.5);
-                }
-
-                if (!skipLabel || i % 2 === 0) {
-                    ctx.fillStyle = i === state.hoverBandIndex ? '#22d3ee' : '#94a3b8';
-                    ctx.font = w < 460 ? '8px monospace' : '9.5px monospace';
-                    ctx.textAlign = 'center';
-                    ctx.textBaseline = 'top';
-                    ctx.fillText(ISO_LABELS[i], cx, padT + plotH + 7);
-                }
-            }
-
-            let meanAvg = -35;
-            if (state.avgSampleCount > 10) {
-                let s = 0;
-                for (let i = 4; i <= 26; i++) s += state.avgValues[i];
-                meanAvg = clamp(s / 23, -60, -15);
-            }
-
-            if (state.showAvg && state.avgSampleCount > 5) {
-                ctx.save();
-                ctx.strokeStyle = '#f59e0b';
-                ctx.lineWidth = 2.2;
-                ctx.beginPath();
-                for (let i = 0; i < 31; i++) {
-                    const cx = padL + i * slotW + slotW / 2;
-                    const cy = dbToY(state.avgValues[i]);
-                    if (i === 0) ctx.moveTo(cx, cy); else ctx.lineTo(cx, cy);
-                }
-                ctx.stroke();
-                ctx.restore();
-            }
-
-            if (state.showTarget) {
-                const prof = SOUND_PROFILES[state.activeProfile];
-                ctx.save();
-                ctx.strokeStyle = '#10b981';
-                ctx.lineWidth = 2.2;
-                ctx.setLineDash([6, 4]);
-                ctx.beginPath();
-                for (let i = 0; i < 31; i++) {
-                    const cx = padL + i * slotW + slotW / 2;
-                    const cy = dbToY(meanAvg + prof.targetCurve[i]);
-                    if (i === 0) ctx.moveTo(cx, cy); else ctx.lineTo(cx, cy);
-                }
-                ctx.stroke();
-                ctx.restore();
-            }
-        }
-
-        let uiCounter = 0;
-        function updateZoneMeters() {
-            if (++uiCounter % 4 !== 0) return;
-            FREQ_ZONES.forEach(z => {
-                let s = 0; z.indices.forEach(idx => s += state.bandValues[idx]);
-                const avg = s / z.indices.length;
-                const pct = clamp(((avg + 80) / 80) * 100, 0, 100);
-                const bar = document.getElementById(`zone-bar-${z.id}`);
-                const val = document.getElementById(`zone-val-${z.id}`);
-                if (bar && val) {
-                    bar.style.width = `${pct}%`;
-                    val.textContent = avg <= -85 ? '-∞ dB' : `${avg.toFixed(1)} dB`;
-                }
-            });
-        }
-
-        function animateLoop() {
-            compute31Bands();
-            drawRTA();
-            updateZoneMeters();
-            requestAnimationFrame(animateLoop);
-        }
-
-        // MR16 Recommendation Engine
-        function calculateMR16Recommendations(useLive = false) {
-            const prof = SOUND_PROFILES[state.activeProfile];
-            const geq31 = new Array(31).fill(0);
-
-            if (useLive && state.avgSampleCount > 15) {
-                let meanAvg = 0;
-                for (let i = 4; i <= 26; i++) meanAvg += state.avgValues[i];
-                meanAvg /= 23;
-
-                for (let i = 0; i < 31; i++) {
-                    const diff = (meanAvg + prof.targetCurve[i]) - state.avgValues[i];
-                    let g = Math.round(clamp(diff * 0.75, -9, 6) * 2) / 2;
-                    const freq = ISO_BANDS[i];
-                    if (state.micMode === 'dji' && freq < 50 && g > 0) g = Math.min(g, Math.max(0, prof.targetCurve[i] * 0.5));
-                    else if (state.micMode === 'phone' && freq < 80 && g > 0) g = Math.min(g, Math.max(0, prof.targetCurve[i] * 0.4));
-                    geq31[i] = Math.round(g * 2) / 2;
-                }
-                state.hasAnalyzedAudio = true;
-                els.mr16SummarySubtitle.innerHTML = `<span class="c-emerald" style="font-weight:600;">✓ วิเคราะห์จากเสียงจริงแล้ว!</span> เทียบแนวเสียง <strong style="color:#fff;">${prof.name}</strong>`;
-            } else {
-                for (let i = 0; i < 31; i++) geq31[i] = Math.round(clamp(prof.targetCurve[i], -9, 6) * 2) / 2;
-                state.hasAnalyzedAudio = false;
-                els.mr16SummarySubtitle.innerHTML = `ค่าแนวทางตั้งต้นสำหรับ <strong style="color:#fff;">${prof.name}</strong> • เปิดเสียง/ไมค์แล้วกด <strong class="c-cyan">"วิเคราะห์ค่า EQ บน MR16"</strong>`;
-            }
-
-            state.currentGEQ31 = geq31;
-            state.currentHPF = prof.hpf;
-
-            state.currentPEQ6 = FREQ_ZONES.map((z, idx) => {
-                let sum = 0, maxAbs = 0, domIdx = z.indices[Math.floor(z.indices.length / 2)];
-                z.indices.forEach(bi => {
-                    sum += geq31[bi];
-                    if (Math.abs(geq31[bi]) > Math.abs(maxAbs)) { maxAbs = geq31[bi]; domIdx = bi; }
-                });
-                const gain = clamp(Math.round((sum / z.indices.length) * 2) / 2, -8, 6);
-                const q = gain < -1.5 ? Number((z.q + 0.8).toFixed(1)) : z.q;
-                return {
-                    bandNum: idx + 1, zoneName: z.name, color: z.color, type: z.mr16Type,
-                    freq: useLive ? ISO_BANDS[domIdx] : z.mr16Freq, gain, q
-                };
-            });
-
-            state.currentPEQ4 = [
-                { label: 'LOW', type: 'LShv', freq: state.currentPEQ6[1].freq, gain: Math.round(((state.currentPEQ6[0].gain + state.currentPEQ6[1].gain) / 2) * 2) / 2, q: 1.0, color: '#3b82f6' },
-                { label: 'LO-MID', type: 'PEQ', freq: state.currentPEQ6[2].freq, gain: state.currentPEQ6[2].gain, q: state.currentPEQ6[2].q, color: '#06b6d4' },
-                { label: 'HI-MID', type: 'PEQ', freq: state.currentPEQ6[4].freq, gain: state.currentPEQ6[4].gain, q: state.currentPEQ6[4].q, color: '#f59e0b' },
-                { label: 'HIGH', type: 'HShv', freq: state.currentPEQ6[5].freq, gain: state.currentPEQ6[5].gain, q: 0.9, color: '#f43f5e' }
-            ];
-
-            applyFiltersToAudioGraph();
-            renderMR16UI();
-        }
-
-        function renderStyleButtons() {
-            els.styleGrid.innerHTML = '';
-            Object.values(SOUND_PROFILES).forEach(p => {
-                const active = p.id === state.activeProfile;
-                const btn = document.createElement('button');
-                btn.className = `style-btn ${active ? 'active' : ''}`;
-                btn.innerHTML = `
-                    <div class="style-icon">${p.icon}</div>
-                    <div class="style-text">
-                        <div class="style-name">${p.name}</div>
-                        <div class="style-sub">${p.thName}</div>
-                    </div>
-                `;
-                btn.onclick = () => {
-                    state.activeProfile = p.id;
-                    els.profileDesc.textContent = p.desc;
-                    renderStyleButtons();
-                    calculateMR16Recommendations(state.hasAnalyzedAudio);
-                    showToast(`เลือกแนวเสียง: ${p.name}`, 'info');
-                };
-                els.styleGrid.appendChild(btn);
-            });
-            els.profileDesc.textContent = SOUND_PROFILES[state.activeProfile].desc;
-        }
-
-        function renderZoneEnergyCards() {
-            els.bandEnergyGrid.innerHTML = FREQ_ZONES.map(z => `
-                <div class="energy-card">
-                    <div class="energy-top">
-                        <span style="font-weight:600; color:#cbd5e1;">${z.name}</span>
-                        <span id="zone-val-${z.id}" class="mono c-muted">-∞ dB</span>
-                    </div>
-                    <div class="energy-track">
-                        <div id="zone-bar-${z.id}" class="energy-fill" style="width:0%; background:${z.color};"></div>
-                    </div>
-                </div>
-            `).join('');
-        }
-
-        function renderMR16UI() {
-            els.peq6Grid.innerHTML = state.currentPEQ6.map(b => {
-                const gc = b.gain > 0.5 ? 'c-emerald' : (b.gain < -0.5 ? 'c-rose' : 'c-muted');
-                const sign = b.gain > 0 ? '+' : '';
-                const tag = b.gain > 0.5 ? '<span class="tag-boost">BOOST</span>' : (b.gain < -0.5 ? '<span class="tag-cut">CUT</span>' : '<span class="tag-flat">FLAT</span>');
-                return `
-                    <div class="peq-card">
-                        <div class="peq-card-top">
-                            <div style="display:flex; align-items:center; gap:8px;">
-                                <span class="band-num" style="background:${b.color}33; border:1px solid ${b.color}99;">${b.bandNum}</span>
-                                <span style="font-size:13px; font-weight:600;">${b.zoneName}</span>
-                            </div>
-                            ${tag}
-                        </div>
-                        <div class="peq-metrics">
-                            <div><div class="metric-label">FREQ</div><div class="metric-val c-cyan">${formatFreq(b.freq)}</div></div>
-                            <div><div class="metric-label">GAIN</div><div class="metric-val ${gc}">${sign}${b.gain.toFixed(1)} dB</div></div>
-                            <div><div class="metric-label">Q / MODE</div><div class="metric-val">${b.q} <span class="c-blue" style="font-size:10px;">${b.type}</span></div></div>
-                        </div>
-                    </div>
-                `;
-            }).join('');
-
-            els.ch4HpfValue.textContent = `${state.currentHPF} Hz (ON)`;
-            els.peq4Grid.innerHTML = state.currentPEQ4.map(b => {
-                const gc = b.gain > 0.5 ? 'c-emerald' : (b.gain < -0.5 ? 'c-rose' : 'c-muted');
-                const sign = b.gain > 0 ? '+' : '';
-                return `
-                    <div class="peq-card">
-                        <div class="peq-card-top">
-                            <span class="mono" style="font-size:12px; font-weight:700; padding:2px 8px; border-radius:6px; background:${b.color}25; color:${b.color};">${b.label}</span>
-                            <span class="mono c-muted" style="font-size:11px;">${b.type}</span>
-                        </div>
-                        <div class="mono" style="font-size:12px; display:flex; flex-direction:column; gap:6px;">
-                            <div style="display:flex; justify-content:space-between;"><span class="c-muted">Frequency:</span><strong class="c-cyan">${formatFreq(b.freq)}</strong></div>
-                            <div style="display:flex; justify-content:space-between;"><span class="c-muted">Gain:</span><strong class="${gc}">${sign}${b.gain.toFixed(1)} dB</strong></div>
-                            <div style="display:flex; justify-content:space-between;"><span class="c-muted">Q Factor:</span><strong>${b.q}</strong></div>
-                        </div>
-                    </div>
-                `;
-            }).join('');
-
-            els.geq31Container.innerHTML = state.currentGEQ31.map((g, i) => {
-                const pct = clamp((Math.abs(g) / 12) * 50, 0, 50);
-                const col = g > 0.5 ? '#34d399' : (g < -0.5 ? '#fb7185' : '#475569');
-                const posStyle = g >= 0 ? `bottom:50%; height:${pct}%;` : `top:50%; height:${pct}%;`;
-                return `
-                    <div class="geq-col" title="${ISO_LABELS[i]} Hz: ${g > 0 ? '+' : ''}${g} dB">
-                        <span class="geq-val" style="color:${col};">${g > 0 ? '+' : ''}${g}</span>
-                        <div class="geq-track">
-                            <div class="geq-zero"></div>
-                            <div class="geq-fill" style="background:${col}; ${posStyle}"></div>
-                        </div>
-                        <span class="geq-freq">${ISO_LABELS[i]}</span>
-                    </div>
-                `;
-            }).join('');
-
-            const prof = SOUND_PROFILES[state.activeProfile];
-            const tips = [];
-            if (state.hasAnalyzedAudio) {
-                state.currentPEQ6.forEach(b => {
-                    if (b.gain <= -2.0) {
-                        const r = {
-                            'Sub-Bass': 'ซับเบสล้นเกินเป้าหมาย แนะนำลดเพื่อกันเสียงครางและเซฟดอกลำโพง',
-                            'Bass / Punch': 'เบสหนาเกินไป อาจทำให้เสียงทึบ แนะนำ Cut ให้กระชับขึ้น',
-                            'Low-Mid / Mud': 'พบอาการเสียงบวม/อู้ในย่านกลางต่ำ ควร Cut ออกเพื่อให้เสียงใสสะอาดทันที',
-                            'Mid / Body': 'ย่านกลางแข็งหรือขึ้นจมูก ลดลงเล็กน้อยจะช่วยให้ฟังนุ่มขึ้น',
-                            'Presence': 'ย่านกลางแหลมจัด/บาดหู ควรลดลงเพื่อลดอาการล้าหูและกันไมค์หอน',
-                            'Brilliance / Air': 'ปลายแหลมจ้าหรือมีเสียงซิบมากไป แนะนำลด High Shelf ลงเล็กน้อย'
-                        };
-                        tips.push(`<li><strong class="c-rose">▼</strong><span><strong>ลด ${formatFreq(b.freq)} (${b.gain.toFixed(1)} dB):</strong> ${r[b.zoneName]}</span></li>`);
-                    } else if (b.gain >= 2.0) {
-                        const r = {
-                            'Sub-Bass': 'ซับเบสยังบางกว่าเป้าหมาย เพิ่ม Low Shelf เพื่อน้ำหนักเสียง',
-                            'Bass / Punch': 'แรงปะทะ (Punch) ยังน้อย เพิ่มย่านนี้ให้เบสแน่นขึ้น',
-                            'Low-Mid / Mud': 'เนื้อเสียงค่อนข้างบาง เพิ่มความอบอุ่นช่วงกลางต่ำเล็กน้อย',
-                            'Mid / Body': 'เนื้อเสียงร้องและดนตรีหลักยังจม เพิ่มย่านนี้ให้เสียงมีตัวตน',
-                            'Presence': 'เสียงร้องและรายละเอียดยังขาดความพุ่ง เพิ่มย่าน Presence ให้คมชัด',
-                            'Brilliance / Air': 'ปลายเสียงยังทึบ เติม High Shelf ให้เสียงเปิดโปร่ง'
-                        };
-                        tips.push(`<li><strong class="c-emerald">▲</strong><span><strong>เพิ่ม ${formatFreq(b.freq)} (+${b.gain.toFixed(1)} dB):</strong> ${r[b.zoneName]}</span></li>`);
-                    }
-                });
-            }
-            if (tips.length === 0) prof.defaultTips.forEach(t => tips.push(`<li><strong class="c-cyan">•</strong><span>${t}</span></li>`));
-
-            if (state.micMode === 'dji') {
-                tips.unshift(`<li class="c-amber"><strong>★</strong><span><strong>โหมด DJI Mic 2:</strong> จำกัดการ Boost ต่ำกว่า 50Hz ให้แล้ว (อย่าลืมปิด Noise Cancelling และ Low Cut ที่ตัวไมค์)</span></li>`);
-            } else if (state.micMode === 'phone') {
-                tips.unshift(`<li class="c-amber"><strong>★</strong><span><strong>โหมดไมค์มือถือ vivo X200:</strong> จำกัดการ Boost ต่ำกว่า 80Hz ให้แล้ว แนะนำยึดค่า Cut ย่านกลาง-แหลมเป็นหลัก</span></li>`);
-            }
-            els.diagnosticList.innerHTML = tips.join('');
-        }
-
-        function updateDelayCalculator() {
-            const dist = Math.max(0, parseFloat(els.delayDistInput.value) || 0);
-            const temp = clamp(parseFloat(els.delayTempInput.value) || 28, -10, 55);
-            const speed = 331.3 + 0.606 * temp;
-            els.delayResultMs.textContent = `${((dist / speed) * 1000).toFixed(1)} ms`;
-            els.delaySpeedText.textContent = `${speed.toFixed(1)} m/s`;
-        }
-
-        // Pure-JS Offline ZIP Generator (STORE method, no external libraries required)
-        function createZipBlob(files) {
-            const crcTable = new Uint32Array(256);
-            for (let n = 0; n < 256; n++) {
-                let c = n;
-                for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
-                crcTable[n] = c >>> 0;
-            }
-            const crc32 = (bytes) => {
-                let c = 0xFFFFFFFF;
-                for (let i = 0; i < bytes.length; i++) c = crcTable[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
-                return (c ^ 0xFFFFFFFF) >>> 0;
-            };
-
-            const encoder = new TextEncoder();
-            const localParts = [];
-            const centralParts = [];
-            let offset = 0;
-
-            for (const file of files) {
-                const nameBytes = encoder.encode(file.name);
-                const dataBytes = encoder.encode(file.content);
-                const crc = crc32(dataBytes);
-
-                const localHeader = new Uint8Array(30 + nameBytes.length);
-                const lv = new DataView(localHeader.buffer);
-                lv.setUint32(0, 0x04034B50, true);
-                lv.setUint16(4, 20, true);
-                lv.setUint16(6, 0x0800, true);
-                lv.setUint16(8, 0, true);
-                lv.setUint16(10, 0, true);
-                lv.setUint16(12, 0, true);
-                lv.setUint32(14, crc, true);
-                lv.setUint32(18, dataBytes.length, true);
-                lv.setUint32(22, dataBytes.length, true);
-                lv.setUint16(26, nameBytes.length, true);
-                lv.setUint16(28, 0, true);
-                localHeader.set(nameBytes, 30);
-
-                localParts.push(localHeader, dataBytes);
-
-                const centralHeader = new Uint8Array(46 + nameBytes.length);
-                const cv = new DataView(centralHeader.buffer);
-                cv.setUint32(0, 0x02014B50, true);
-                cv.setUint16(4, 20, true);
-                cv.setUint16(6, 20, true);
-                cv.setUint16(8, 0x0800, true);
-                cv.setUint16(10, 0, true);
-                cv.setUint16(12, 0, true);
-                cv.setUint16(14, 0, true);
-                cv.setUint32(16, crc, true);
-                cv.setUint32(20, dataBytes.length, true);
-                cv.setUint32(24, dataBytes.length, true);
-                cv.setUint16(28, nameBytes.length, true);
-                cv.setUint16(30, 0, true);
-                cv.setUint16(32, 0, true);
-                cv.setUint16(34, 0, true);
-                cv.setUint16(36, 0, true);
-                cv.setUint32(38, 0, true);
-                cv.setUint32(42, offset, true);
-                centralHeader.set(nameBytes, 46);
-
-                centralParts.push(centralHeader);
-                offset += localHeader.length + dataBytes.length;
-            }
-
-            const cdSize = centralParts.reduce((s, p) => s + p.length, 0);
-            const eocd = new Uint8Array(22);
-            const ev = new DataView(eocd.buffer);
-            ev.setUint32(0, 0x06054B50, true);
-            ev.setUint16(4, 0, true);
-            ev.setUint16(6, 0, true);
-            ev.setUint16(8, files.length, true);
-            ev.setUint16(10, files.length, true);
-            ev.setUint32(12, cdSize, true);
-            ev.setUint32(16, offset, true);
-            ev.setUint16(20, 0, true);
-
-            return new Blob([...localParts, ...centralParts, eocd], { type: 'application/zip' });
-        }
-
-        function exportGitHubZipBundle() {
-            try {
-                // สร้างสำเนา HTML แบบสะอาดสำหรับ www/index.html
-                const clone = document.documentElement.cloneNode(true);
-                ['toastContainer', 'styleGrid', 'bandEnergyGrid', 'peq6Grid', 'peq4Grid', 'geq31Container', 'diagnosticList'].forEach(id => {
-                    const node = clone.querySelector('#' + id);
-                    if (node) node.innerHTML = '';
-                });
-                const cleanIndexHtml = '<!DOCTYPE html>\n' + clone.outerHTML;
-
-                const packageJson = JSON.stringify({
-                    name: 'mr16-rta-analyzer',
-                    version: '1.0.0',
-                    description: '31-Band RTA Audio Analyzer & Midas MR16 EQ Guide (Offline 100%)',
-                    scripts: { build: "echo 'Static Web App Ready'" },
-                    dependencies: { '@capacitor/core': '^6.1.2' },
-                    devDependencies: { '@capacitor/android': '^6.1.2', '@capacitor/cli': '^6.1.2' }
-                }, null, 2) + '\n';
-
-                const capacitorConfig = JSON.stringify({
-                    appId: 'com.chaplu.mr16rta',
-                    appName: 'MR16 RTA Analyzer',
-                    webDir: 'www',
-                    server: { androidScheme: 'https' }
-                }, null, 2) + '\n';
-
-                const workflowYml = [
-                    'name: Build MR16 RTA Android APK',
-                    '',
-                    'on:',
-                    '  push:',
-                    '    branches: [ main, master ]',
-                    '  workflow_dispatch:',
-                    '',
-                    'jobs:',
-                    '  build-apk:',
-                    '    runs-on: ubuntu-latest',
-                    '',
-                    '    steps:',
-                    '      - name: Checkout Repository',
-                    '        uses: actions/checkout@v4',
-                    '',
-                    '      - name: Setup Node.js',
-                    '        uses: actions/setup-node@v4',
-                    '        with:',
-                    "          node-version: '20'",
-                    '',
-                    '      - name: Setup Java 17',
-                    '        uses: actions/setup-java@v4',
-                    '        with:',
-                    "          distribution: 'temurin'",
-                    "          java-version: '17'",
-                    '',
-                    '      - name: Install Dependencies',
-                    '        run: npm install',
-                    '',
-                    '      - name: Generate Android Project',
-                    '        run: |',
-                    '          npx cap add android',
-                    '          npx cap sync android',
-                    '',
-                    '      - name: Add Microphone Permissions for RTA',
-                    '        run: |',
-                    '          sed -i \'s|<application|<uses-permission android:name="android.permission.RECORD_AUDIO" />\\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\\n    <application|\' android/app/src/main/AndroidManifest.xml',
-                    '',
-                    '      - name: Build Debug APK',
-                    '        run: |',
-                    '          cd android',
-                    '          chmod +x gradlew',
-                    '          ./gradlew assembleDebug',
-                    '',
-                    '      - name: Upload APK Artifact',
-                    '        uses: actions/upload-artifact@v4',
-                    '        with:',
-                    '          name: MR16-RTA-Analyzer-APK',
-                    '          path: android/app/build/outputs/apk/debug/app-debug.apk',
-                    ''
-                ].join('\n');
-
-                const readmeMd = [
-                    '# MR16 RTA Analyzer (Android APK Project - Offline 100%)',
-                    '',
-                    'โปรเจกต์แยกต่างหากสำหรับสร้างไฟล์ `.apk` บน GitHub Actions (ไม่กระทบระบบ POS เดิม)',
-                    '',
-                    '## วิธีสร้างไฟล์ .APK',
-                    '1. สร้าง Repository ใหม่บน GitHub ชื่อ `mr16-rta-analyzer`',
-                    '2. อัปโหลดไฟล์ทั้งหมดในชุดนี้ขึ้น Repository (อย่าลืมโฟลเดอร์ `.github/workflows/build-apk.yml`)',
-                    '3. ไปที่แท็บ **Actions** รอให้ระบบ Build ขึ้นเครื่องหมายถูกสีเขียว (3-5 นาที)',
-                    '4. ดาวน์โหลดไฟล์ `MR16-RTA-Analyzer-APK` จากส่วน **Artifacts** แตกไฟล์แล้วติดตั้ง `app-debug.apk` บนมือถือได้เลย'
-                ].join('\n');
-
-                const zipBlob = createZipBlob([
-                    { name: 'package.json', content: packageJson },
-                    { name: 'capacitor.config.json', content: capacitorConfig },
-                    { name: '.github/workflows/build-apk.yml', content: workflowYml },
-                    { name: 'www/index.html', content: cleanIndexHtml },
-                    { name: 'README.md', content: readmeMd }
-                ]);
-
-                const url = URL.createObjectURL(zipBlob);
-                const a = document.createElement('a');
-                a.href = url;
-                a.download = 'mr16-rta-github-apk.zip';
-                document.body.appendChild(a);
-                a.click();
-                a.remove();
-                setTimeout(() => URL.revokeObjectURL(url), 1500);
-                showToast('ดาวน์โหลดชุดไฟล์ขึ้น GitHub (.ZIP) เรียบร้อย!', 'success');
-            } catch (e) {
-                showToast('สร้างไฟล์ ZIP ไม่สำเร็จ กรุณาลองใหม่', 'error');
-            }
-        }
-
-        function setupEvents() {
-            els.mediaUpload.onchange = (e) => { if (e.target.files[0]) handleFileLoad(e.target.files[0]); };
-            els.audioPlaceholder.onclick = () => { if (state.sourceType !== 'mic' && state.sourceType !== 'demo') els.mediaUpload.click(); };
-
-            ['dragenter', 'dragover'].forEach(ev => els.dropZone.addEventListener(ev, e => { e.preventDefault(); els.dropZone.classList.add('drag-over'); }));
-            ['dragleave', 'drop'].forEach(ev => els.dropZone.addEventListener(ev, e => { e.preventDefault(); els.dropZone.classList.remove('drag-over'); }));
-            els.dropZone.addEventListener('drop', e => { if (e.dataTransfer.files[0]) handleFileLoad(e.dataTransfer.files[0]); });
-
-            els.btnPlayPause.onclick = () => {
-                if (state.sourceType !== 'file') return;
-                initAudioContext();
-                if (els.mediaElement.paused) { els.mediaElement.play(); state.isPlaying = true; }
-                else { els.mediaElement.pause(); state.isPlaying = false; }
-                updatePlayPauseIcon();
-            };
-            els.btnStop.onclick = () => {
-                if (state.sourceType !== 'file') return;
-                els.mediaElement.pause(); els.mediaElement.currentTime = 0;
-                state.isPlaying = false; updatePlayPauseIcon();
-            };
-            els.btnLoop.onclick = () => {
-                els.mediaElement.loop = !els.mediaElement.loop;
-                els.btnLoop.classList.toggle('btn-loop-active', els.mediaElement.loop);
-            };
-            els.mediaElement.ontimeupdate = () => {
-                const c = els.mediaElement.currentTime, d = els.mediaElement.duration || 0;
-                els.currentTime.textContent = formatTime(c);
-                els.durationTime.textContent = formatTime(d);
-                if (d > 0) els.seekBar.value = (c / d) * 100;
-            };
-            els.mediaElement.onended = () => { if (!els.mediaElement.loop) { state.isPlaying = false; updatePlayPauseIcon(); } };
-            els.seekBar.oninput = () => { const d = els.mediaElement.duration || 0; if (d > 0) els.mediaElement.currentTime = (els.seekBar.value / 100) * d; };
-
-            els.btnMic.onclick = toggleMicrophone;
-            els.btnDemo.onclick = toggleDemoSignal;
-            els.btnExportGithubZip.onclick = exportGitHubZipBundle;
-
-            els.btnTogglePreviewEQ.onclick = () => {
-                if (state.sourceType === 'mic') { showToast('โหมดไมค์ปิดเสียงออกลำโพงเพื่อกันหอน', 'warning'); return; }
-                state.isEQActive = !state.isEQActive;
-                applyFiltersToAudioGraph();
-                els.eqLed.classList.toggle('led-on', state.isEQActive);
-                els.btnTogglePreviewEQ.classList.toggle('btn-eq-active', state.isEQActive);
-                els.eqStatusText.textContent = state.isEQActive ? 'ON (MR16)' : 'BYPASS';
-                els.eqStatusText.className = state.isEQActive ? 'c-emerald' : '';
-                showToast(state.isEQActive ? 'เปิดจำลองเสียงผ่าน 6-Band EQ ของ MR16' : 'ปิด EQ (Bypass)', state.isEQActive ? 'success' : 'info');
-            };
-
-            els.btnTogglePeak.onclick = () => {
-                state.showPeak = !state.showPeak;
-                els.btnTogglePeak.textContent = `Peak Hold: ${state.showPeak ? 'ON' : 'OFF'}`;
-                els.btnTogglePeak.className = `toggle-pill ${state.showPeak ? 'on-cyan' : ''}`;
-            };
-            els.btnToggleAvg.onclick = () => {
-                state.showAvg = !state.showAvg;
-                els.btnToggleAvg.textContent = `AVG: ${state.showAvg ? 'ON' : 'OFF'}`;
-                els.btnToggleAvg.className = `toggle-pill ${state.showAvg ? 'on-amber' : ''}`;
-            };
-            els.btnToggleTarget.onclick = () => {
-                state.showTarget = !state.showTarget;
-                els.btnToggleTarget.textContent = `Target: ${state.showTarget ? 'ON' : 'OFF'}`;
-                els.btnToggleTarget.className = `toggle-pill ${state.showTarget ? 'on-emerald' : ''}`;
-            };
-            els.smoothingSelect.onchange = (e) => {
-                state.smoothing = parseFloat(e.target.value);
-                if (state.analyser) state.analyser.smoothingTimeConstant = state.smoothing;
-            };
-            els.micModeSelect.onchange = (e) => {
-                state.micMode = e.target.value;
-                calculateMR16Recommendations(state.hasAnalyzedAudio);
-                showToast('อัปเดตโหมดชดเชยไมค์แล้ว', 'info');
-            };
-            els.delayDistInput.oninput = updateDelayCalculator;
-            els.delayTempInput.oninput = updateDelayCalculator;
-            els.btnResetAvg.onclick = () => { resetRtaAverages(); showToast('รีเซ็ตค่าเฉลี่ยกราฟแล้ว', 'info'); };
-            els.btnAnalyzeMR16.onclick = () => {
-                if (state.avgSampleCount < 15) {
-                    showToast('กรุณาเปิดเสียง/ไมค์ RTA สักครู่ก่อนกดวิเคราะห์ครับ', 'warning');
-                    calculateMR16Recommendations(false);
-                    return;
-                }
-                calculateMR16Recommendations(true);
-                showToast('คำนวณค่า EQ บน Midas MR16 เรียบร้อย!', 'success');
-            };
-
-            document.querySelectorAll('.mr16-tab').forEach(btn => {
-                btn.onclick = () => {
-                    const id = btn.dataset.tab;
-                    document.querySelectorAll('.mr16-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === id));
-                    document.querySelectorAll('.mr16-tab-content').forEach(c => c.classList.add('hidden'));
-                    document.getElementById(`tab-${id}`).classList.remove('hidden');
-                };
-            });
-
-            els.btnCopyGEQ.onclick = () => {
-                const p = SOUND_PROFILES[state.activeProfile];
-                let txt = `=== Midas MR16 EQ (${p.name}) ===\n`;
-                state.currentPEQ6.forEach(b => txt += `B${b.bandNum} (${b.type}): ${formatFreq(b.freq)} | ${b.gain>0?'+':''}${b.gain.toFixed(1)}dB | Q=${b.q}\n`);
-                txt += `\n[31-Band GEQ]\n` + ISO_LABELS.map((l, i) => `${l}Hz:${state.currentGEQ31[i]>0?'+':''}${state.currentGEQ31[i]}`).join(', ');
-                const ta = document.createElement('textarea');
-                ta.value = txt; ta.style.position = 'fixed'; ta.style.opacity = '0';
-                document.body.appendChild(ta); ta.select();
-                try { document.execCommand('copy'); showToast('คัดลอกค่า EQ แล้ว', 'success'); }
-                catch (e) { showToast('คัดลอกไม่สำเร็จ', 'error'); }
-                document.body.removeChild(ta);
-            };
-
-            function inspect(cx, cy) {
-                const r = els.rtaCanvas.getBoundingClientRect();
-                const x = cx - r.left, y = cy - r.top, padL = 38, padR = 12, pw = r.width - padL - padR;
-                if (x >= padL && x <= r.width - padR) {
-                    const idx = clamp(Math.floor(((x - padL) / pw) * 31), 0, 30);
-                    state.hoverBandIndex = idx;
-                    const lDb = state.bandValues[idx], aDb = state.avgSampleCount > 5 ? state.avgValues[idx].toFixed(1) : '--';
-                    const eq = state.currentGEQ31[idx];
-                    els.rtaTooltip.innerHTML = `<div class="c-cyan" style="font-weight:700;">${ISO_LABELS[idx]} Hz</div><div>Live: ${lDb <= -85 ? '-∞' : lDb.toFixed(1)} dB</div><div class="c-amber">AVG: ${aDb} dB</div><div class="c-emerald">MR16: ${eq > 0 ? '+' : ''}${eq} dB</div>`;
-                    els.rtaTooltip.classList.remove('hidden');
-                    els.rtaTooltip.style.left = `${Math.min(r.width - 130, Math.max(8, x + 12))}px`;
-                    els.rtaTooltip.style.top = `${Math.max(8, y - 65)}px`;
-                } else {
-                    state.hoverBandIndex = -1;
-                    els.rtaTooltip.classList.add('hidden');
-                }
-            }
-
-            els.rtaCanvas.onmousemove = e => inspect(e.clientX, e.clientY);
-            els.rtaCanvas.onmouseleave = () => { state.hoverBandIndex = -1; els.rtaTooltip.classList.add('hidden'); };
-            els.rtaCanvas.addEventListener('touchstart', e => { if (e.touches[0]) inspect(e.touches[0].clientX, e.touches[0].clientY); }, { passive: true });
-            els.rtaCanvas.addEventListener('touchmove', e => { if (e.touches[0]) inspect(e.touches[0].clientX, e.touches[0].clientY); }, { passive: true });
-            els.rtaCanvas.addEventListener('touchend', () => setTimeout(() => { state.hoverBandIndex = -1; els.rtaTooltip.classList.add('hidden'); }, 1500));
-
-            window.addEventListener('resize', resizeCanvas);
-        }
-
-        window.onload = () => {
-            renderStyleButtons();
-            renderZoneEnergyCards();
-            calculateMR16Recommendations(false);
-            updateDelayCalculator();
-            setupEvents();
-            resizeCanvas();
-            animateLoop();
-        };
-    </script>
-
-</body></html>
+<div id="toast" role="status"></div>
+<main>
+<div class="p row sp">
+  <div><h1>PRO RTA ANALYZER <span class="sm mono">MIDAS MR16 • OFFLINE</span></h1><div class="sm">วิเคราะห์ 31-Band RTA และแนะนำค่า EQ</div></div>
+  <div class="row">
+    <label class="row" style="cursor:pointer;background:#0891b2;border-radius:10px;padding:0 12px;min-height:40px">📂 เปิดไฟล์<input id="file" type="file" accept="audio/*,video/*" class="hid"></label>
+    <button id="mic">🎤 ไมค์ RTA</button><button id="demo">⚡ เสียงทดสอบ</button><button id="zip">⬇ ZIP สำหรับ GitHub/APK</button>
+  </div>
+</div>
+
+<section class="p">
+  <div class="row sp"><h2>แหล่งสัญญาณ</h2><span id="src" class="sm mono">NO SIGNAL</span></div>
+  <video id="media" playsinline style="width:100%;max-height:220px;background:#000;border-radius:10px" class="hid"></video>
+  <p id="fname" class="sm" style="margin:6px 0">เลือกไฟล์เสียง/วิดีโอ หรือใช้ไมค์ / เสียงทดสอบ</p>
+  <div class="row"><span id="ct" class="sm mono">00:00</span><input id="seek" type="range" min="0" max="100" value="0" step=".1" disabled style="flex:1;padding:0"><span id="dt" class="sm mono">00:00</span></div>
+  <div class="row" style="margin-top:8px">
+    <button id="pp" disabled>▶ / ⏸</button><button id="stop" disabled>⏹</button><button id="loop">🔁 วนซ้ำ</button>
+    <button id="eq">ฟังผ่าน EQ: <b id="eqs">BYPASS</b></button>
+  </div>
+</section>
+
+<section class="p">
+  <h2>แนวเสียงเป้าหมาย</h2><div id="prof" class="row"></div><p id="pdesc" class="sm" style="margin:8px 0"></p>
+  <div class="row">
+    <select id="micmode"><option value="flat">ไมค์ RTA แท้ / ไฟล์เพลง</option><option value="dji">DJI Mic 2 (จำกัดบูสต์ &lt;50Hz)</option><option value="phone">ไมค์มือถือ (จำกัดบูสต์ &lt;80Hz)</option></select>
+    <select id="smooth"><option value=".65">Fast</option><option value=".82" selected>Medium</option><option value=".92">Slow</option></select>
+    <button id="reset">รีเซ็ตค่าเฉลี่ย</button><button id="analyze" class="on">🎛 วิเคราะห์ EQ บน MR16</button>
+  </div>
+</section>
+
+<section class="p">
+  <div class="row sp"><h2>31-Band 1/3 Octave RTA (วัดก่อน EQ)</h2><span id="peak" class="sm mono">Peak: --</span></div>
+  <canvas id="cv"></canvas>
+  <div class="sm" style="margin-top:6px"><span style="color:#38bdf8">▬</span> Peak &nbsp;<span style="color:#f59e0b">▬</span> AVG &nbsp;<span style="color:#10b981">┅</span> Target</div>
+  <div id="zones" class="g" style="margin-top:8px"></div>
+</section>
+
+<section class="p">
+  <div class="row sp"><h2>Sub vs Top (บาลานซ์ซับกับตู้บน)</h2><select id="room"></select></div>
+  <div class="g" style="grid-template-columns:repeat(3,1fr)">
+   <div class="card"><div class="sm" style="color:#c084fc">Sub 40-100Hz</div><div id="subv" class="mono" style="font-size:22px">--</div></div>
+   <div class="card"><div class="sm" style="color:#38bdf8">Top 0.5-2kHz</div><div id="topv" class="mono" style="font-size:22px">--</div></div>
+   <div class="card"><div class="sm">ส่วนต่าง (dB)</div><div id="dlt" class="mono" style="font-size:22px;color:var(--cy)">--</div></div></div>
+  <div id="gz" style="position:relative;height:14px;border-radius:9px;margin:14px 0 4px"><i id="gm" style="position:absolute;top:-4px;width:4px;height:22px;background:#fff;border-radius:3px;left:0;transition:left .15s"></i></div>
+  <div class="row sp sm mono"><span>-6</span><span>0</span><span>+6</span><span>+12 dB</span></div>
+  <p id="gtx" style="margin:8px 0;font-weight:600">เปิด Pink Noise ผ่านระบบแล้วกดไมค์ RTA เพื่อวัด</p>
+  <ul id="rtips"></ul>
+  <p class="sm" style="margin-top:6px">ปรับ Output Gain ช่องซับให้เข็มอยู่ในโซนเขียว ไมค์มือถือวัดต่ำกว่า 80Hz ไม่แม่น ค่าซับอาจต่ำกว่าจริง ใช้เป็นแนวทางแล้วฟังประกอบ</p>
+</section>
+
+<section class="p"><details><summary style="cursor:pointer;font-weight:600">📋 ขั้นตอนจูน XR16/MR16 + Marani 260P+ (5 ขั้น)</summary>
+<ol style="padding-left:20px;display:grid;gap:9px;margin-top:10px;font-size:13px;line-height:1.55">
+<li><b>Pink Noise จากมิกเซอร์:</b> Mixing Station → Setup → Oscillator → Pink Noise ส่งออก Main LR แล้วค่อยๆ ดันระดับขึ้น (EQ ของ Main LR ตั้ง Flat ก่อน)</li>
+<li><b>Crossover บน Marani 260P+:</b> ซับ spm18ii HPF 35-40Hz + LPF 90-100Hz (LR24) • ตู้บน Opera 15 HPF 90-100Hz (LR24)</li>
+<li><b>บาลานซ์ Sub vs Top:</b> ยืนกลางร้านด้วยไมค์ RTA ปรับ Output Gain ช่องซับจนเข็มด้านบนเข้าโซนเขียวตามสภาพห้อง</li>
+<li><b>Delay และเฟส:</b> ใช้แท็บ Delay คำนวณ แล้วสลับ Polarity 180° ช่องซับ เลือกฝั่งที่ย่าน 90-100Hz พุ่งสูงและเบสแน่นสุด</li>
+<li><b>Limiter และ Ring-Out:</b> ตั้ง RMS/Peak Limiter กันดอกขาด จากนั้นค่อยๆ ดันไมค์ร้อง SM58 หาจุดหอนแถว 2-5kHz (ดูในตัวจับไมค์หอน) แล้วคัตบน PEQ ของ XR16/MR16</li>
+</ol></details></section>
+
+<section class="p">
+  <div class="row sp"><h2>SPL Meter & สอบเทียบ</h2><span id="splu" class="sm mono"></span></div>
+  <div class="g" style="grid-template-columns:repeat(3,1fr)"><div class="card"><div class="sm">ตอนนี้</div><div id="splv" class="mono" style="font-size:26px;color:var(--cy)">--</div></div>
+   <div class="card"><div class="sm">Leq (เฉลี่ย)</div><div id="splq" class="mono" style="font-size:26px">--</div></div>
+   <div class="card"><div class="sm">Max</div><div id="splm" class="mono" style="font-size:26px">--</div></div></div>
+  <div class="row" style="margin-top:8px">
+   <select id="splw"><option value="A">A-weighted</option><option value="Z">Z (flat)</option></select>
+   <input id="splref" type="number" value="85" min="40" max="130" style="width:80px" aria-label="ค่าอ้างอิง dB"><button id="splcal">สอบเทียบ</button>
+   <button id="splrst">รีเซ็ต Leq/Max</button>
+   <label class="sm row">เตือนเมื่อเกิน <input id="spllim" type="number" value="95" min="60" max="130" style="width:70px"> dB</label></div>
+  <p class="sm" style="margin-top:6px;line-height:1.55">วิธีสอบเทียบ: วางไมค์ข้างเครื่องวัด SPL อ้างอิง เปิด Pink Noise ผ่านระบบ อ่านค่าจากเครื่องวัด ใส่ในช่อง แล้วกด "สอบเทียบ" (เลือก A/Z ให้ตรงกับเครื่องอ้างอิง) หลังสอบเทียบห้ามเปลี่ยนเกนไมค์/ระดับมือถือ และต้องสอบเทียบแยกตามไมค์แต่ละตัว ค่าที่ได้เป็นค่าประมาณ ไม่ใช่เครื่องมือวัดตามมาตรฐาน</p>
+</section>
+
+<section class="p">
+  <div class="row sp"><h2>ตัวจับไมค์หอน (Feedback Detector)</h2><div class="row"><select id="fbsens"><option value="10">ไวมาก</option><option value="14">ปกติ</option><option value="18">ไม่ไว</option></select><button id="fbclr">ล้างรายการ</button></div></div>
+  <ul id="fbl"></ul>
+  <p class="sm" style="margin-top:6px">จับยอดความถี่แคบที่เด่นและค้างต่อเนื่องในช่วง 100Hz-10kHz เส้นสีแดงบนกราฟคือจุดที่หอนอยู่ ใช้ค่า Notch ที่แนะนำกับ PEQ ของช่อง/บัสที่เกี่ยวข้อง เริ่มจากตัวที่ขึ้นก่อนและตัดทีละน้อย</p>
+</section>
+
+<section class="p">
+  <div class="row sp"><h2 id="sum">กดเล่นเสียงหรือเปิดไมค์ 5-10 วินาที แล้วกดวิเคราะห์</h2>
+    <div class="row"><button class="tab on" data-t="t6">Main LR 6-Band</button><button class="tab" data-t="t4">Channel 4-Band</button><button class="tab" data-t="tg">GEQ 31</button><button class="tab" data-t="td">Delay</button></div></div>
+  <div id="t6" class="tp g" style="margin-top:10px"></div>
+  <div id="t4" class="tp hid" style="margin-top:10px"><div id="hpf" class="card mono" style="margin-bottom:8px"></div><div id="q4" class="g"></div></div>
+  <div id="tg" class="tp hid" style="margin-top:10px"><button id="copy" style="margin-bottom:8px">คัดลอกค่า EQ</button><div id="geq"></div></div>
+  <div id="td" class="tp hid g" style="margin-top:10px">
+    <div class="card"><div class="g"><label class="sm">ระยะห่างระหว่างตู้ (เมตร)<input id="dist" type="number" step=".1" min="0" max="200" value="5" style="width:100%"></label><label class="sm">อุณหภูมิ (°C)<input id="temp" type="number" step="1" min="-10" max="55" value="28" style="width:100%"></label></div>
+      <label class="sm" style="display:block;margin-top:8px">ตู้ที่อยู่ใกล้คนฟังกว่า<select id="dnear" style="width:100%"><option value="sub">ซับ (spm18ii)</option><option value="top">ตู้บน (Opera 15)</option></select></label><div id="dwho" class="sm" style="margin-top:6px;color:var(--a)"></div>
+      <div class="mono" style="font-size:26px;color:var(--cy);margin-top:8px" id="dms">14.4 ms</div><div class="sm mono" id="dsp"></div></div>
+    <div class="card sm" style="line-height:1.6">ตั้งค่าที่หน้า Output Delay ของ Bus ตู้เสริม เพื่อให้เสียงถึงพร้อมตู้ Main<br>จูนเฟสซับ: ลอง Polarity (Ø) หรือขยับ Delay ทีละ 0.5-1 ms ดูย่าน 80-100Hz ที่พุ่งสูงสุด</div></div>
+  <ul id="diag" class="p" style="margin-top:10px;background:var(--c)"></ul>
+</section>
+</main>
+
+<script>
+'use strict';
+const $=id=>document.getElementById(id),clamp=(v,a,b)=>Math.max(a,Math.min(b,v)),r5=v=>Math.round(v*2)/2;
+const B=[20,25,31.5,40,50,63,80,100,125,160,200,250,315,400,500,630,800,1000,1250,1600,2000,2500,3150,4000,5000,6300,8000,10000,12500,16000,20000];
+const L=B.map(f=>f>=1000?f/1000+'k':''+f);
+const fmt=h=>h>=1000?(h/1000)+' kHz':h+' Hz';
+const fq=f=>f>=1000?(f/1000).toFixed(2)+' kHz':Math.round(f)+' Hz';
+const Z=[
+ {n:'Sub-Bass',i:[0,1,2,3,4],c:'#a855f7',f:50,t:'LShv',q:1},
+ {n:'Bass / Punch',i:[5,6,7,8,9],c:'#3b82f6',f:100,t:'PEQ',q:1.4},
+ {n:'Low-Mid / Mud',i:[10,11,12,13,14],c:'#06b6d4',f:315,t:'PEQ',q:2.2},
+ {n:'Mid / Body',i:[15,16,17,18,19],c:'#10b981',f:1000,t:'PEQ',q:1.8},
+ {n:'Presence',i:[20,21,22,23,24],c:'#f59e0b',f:3150,t:'PEQ',q:1.6},
+ {n:'Air',i:[25,26,27,28,29,30],c:'#f43f5e',f:10000,t:'HShv',q:.9}];
+const P={
+ flat:{n:'Flat',d:'เที่ยงตรง สมดุลทุกย่าน ใช้เช็กระบบเบื้องต้น',h:30,c:[-4,-2,-1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,-.5,-1,-1.5,-2.5,-4],tips:['ตั้ง HPF ที่ 30Hz บน Main LR กันซับทำงานหนักเกินไป']},
+ live:{n:'Live Band',d:'เบส/กระเดื่องกระชับ คัทอู้ 250-400Hz ดันร้อง/กีตาร์',h:35,c:[-4,-1,1,2.5,3,3.5,3,2,.5,-.5,-1.5,-2.5,-2.5,-1.5,-.5,0,0,.5,1,1.5,2,2.5,2.5,2,1.5,1,.5,0,-1,-2,-3.5],tips:['ลด 250-315Hz ราว 2-3 dB ให้วงสะอาดขึ้น','เพิ่ม 63-80Hz เล็กน้อยให้กระเดื่องมี Punch']},
+ morlam:{n:'ลูกทุ่ง/หมอลำ',d:'ซับแน่น 50-80Hz เคลียร์กลางต่ำ เปิดพิณ แคน ฉิ่ง แฉ',h:32,c:[-3,0,2.5,4,5,5,4,2,0,-1.5,-2.5,-3.5,-3,-2,-1,0,.5,1,1.5,2,2.5,3,3.5,3.5,3,2.5,2,1.5,.5,-1,-3],tips:['50-63Hz คือหัวใจเบสลูกโต อย่าดันเกิน +5 dB','คัท 250-400Hz เปิดที่ให้เบสกับเสียงร้อง','ระวังไมค์หอนที่ 2.5-4kHz เมื่อเพิ่มย่านแหลม']},
+ edm:{n:'EDM',d:'ซับลึก 35-63Hz กลางนุ่ม ปลายแหลมระยิบ',h:28,c:[-1,1.5,3.5,5,5.5,4.5,3,1.5,0,-1,-2,-2.5,-2,-1.5,-1,-.5,-.5,0,0,.5,1,1.5,1.5,2,2.5,3,3.5,3.5,2.5,1,-1.5],tips:['Sub 40-50Hz ให้ลึก ระวัง 125-250Hz บวม','High Shelf 10kHz +2~+3 dB เพิ่มมิติ']},
+ vocal:{n:'Vocal/พูด',d:'HPF 80-100Hz เน้นถ้อยคำ 2-4kHz ลดโอกาสไมค์หอน',h:90,c:[-12,-10,-8,-6,-4,-2,-1,0,.5,0,-1,-2,-2,-1.5,-.5,0,.5,1,1.5,2,2.5,2.5,2,1.5,1,1,.5,0,-1,-2,-4],tips:['เปิด HPF 80-100Hz บนช่องไมค์','เสียงขึ้นจมูกให้ลด 800Hz-1kHz 2-3 dB']},
+ warm:{n:'Warm/ร้านอาหาร',d:'เบสอุ่น กลางแหลมไม่จัดจ้าน นั่งคุยสบายหู',h:35,c:[-3,-1,1,2,2.5,2.5,2,1.5,1,.5,0,-.5,-.5,0,0,0,0,-.5,-.5,-1,-1.5,-2,-2,-1.5,-1,-.5,0,0,-.5,-1.5,-3],tips:['ลด 2-4kHz ราว 1.5-2.5 dB ให้ลูกค้าไม่ล้าหู','เสริม 63-125Hz ให้เต็มอิ่มแม้เปิดเบา']}
+};
+const S={ctx:null,an:null,bus:null,mon:null,flt:[],mediaNode:null,node:null,cleanup:null,type:'none',playing:false,eqOn:false,
+ prof:'warm',mic:'flat',smooth:.82,band:new Float32Array(31).fill(-90),peak:new Float32Array(31).fill(-90),hold:new Float32Array(31),
+ avg:new Float32Array(31).fill(-90),n:0,spl:{off:0,cal:false,w:'A',lim:95,max:-200,ls:0,ln:0},fbs:14,room:'semi',sd:{sub:null,top:null},fbAct:[],fbLog:{},fbc:null,wA:null,peq6:[],peq4:[],geq:new Array(31).fill(0),hpf:35,live:false,hover:-1,url:null,wake:null};
+let fft=null;
+const toast=(m,ms=2800)=>{const t=$('toast');t.textContent=m;t.classList.add('s');clearTimeout(toast.h);toast.h=setTimeout(()=>t.classList.remove('s'),ms)};
+const ft=s=>{s=isFinite(s)?s:0;return String(Math.floor(s/60)).padStart(2,'0')+':'+String(Math.floor(s%60)).padStart(2,'0')};
+const save=()=>{try{localStorage.setItem('rta',JSON.stringify({prof:S.prof,mic:S.mic,smooth:S.smooth,d:$('dist').value,t:$('temp').value,off:S.spl.off,cal:S.spl.cal,w:S.spl.w,lim:S.spl.lim,fs:S.fbs,rm:S.room}))}catch(e){}};
+const load=()=>{try{const o=JSON.parse(localStorage.getItem('rta')||'{}');if(P[o.prof])S.prof=o.prof;if(['flat','dji','phone'].includes(o.mic))S.mic=o.mic;if(o.smooth>=.5&&o.smooth<1)S.smooth=+o.smooth;if(o.d)$('dist').value=o.d;if(o.t)$('temp').value=o.t;if(isFinite(o.off)&&o.off!==null){S.spl.off=+o.off;S.spl.cal=!!o.cal}if(o.w==='Z')S.spl.w='Z';if(o.lim>=60&&o.lim<=130)S.spl.lim=+o.lim;if([10,14,18].includes(o.fs))S.fbs=o.fs;if(RM[o.rm])S.room=o.rm}catch(e){}};
+
+/* ---- Audio graph: source → bus → [analyser tap (pre-EQ)] and bus → EQ → monitor → out ---- */
+function initAudio(){
+ if(!S.ctx){
+  const AC=window.AudioContext||window.webkitAudioContext;if(!AC)throw new Error('noaudio');
+  S.ctx=new AC();S.an=S.ctx.createAnalyser();S.an.fftSize=8192;S.an.smoothingTimeConstant=S.smooth;S.an.minDecibels=-100;S.an.maxDecibels=-10;
+  fft=new Float32Array(S.an.frequencyBinCount);
+  {const nb=fft.length,fw=S.ctx.sampleRate/(nb*2);S.fbc=new Uint8Array(nb);S.wA=new Float32Array(nb);
+   for(let j=1;j<nb;j++){const f2=Math.pow(j*fw,2),ra=148693636*f2*f2/((f2+424.36)*Math.sqrt((f2+11599.29)*(f2+544496.41))*(f2+148693636));S.wA[j]=ra*ra}}
+  S.bus=S.ctx.createGain();S.mon=S.ctx.createGain();
+  S.flt=Z.map(z=>{const f=S.ctx.createBiquadFilter();f.type=z.t==='LShv'?'lowshelf':z.t==='HShv'?'highshelf':'peaking';f.frequency.value=z.f;f.Q.value=z.q;f.gain.value=0;return f});
+  S.bus.connect(S.an);S.bus.connect(S.flt[0]);
+  S.flt.forEach((f,i)=>i<5&&f.connect(S.flt[i+1]));S.flt[5].connect(S.mon);S.mon.connect(S.ctx.destination);
+ }
+ if(S.ctx.state==='suspended')S.ctx.resume();
+}
+function stopSource(){
+ if(S.cleanup){try{S.cleanup()}catch(e){}S.cleanup=null}
+ if(S.node){try{S.node.disconnect()}catch(e){}S.node=null}
+ const m=$('media');if(!m.paused)m.pause();
+ releaseWake();S.playing=false;$('fname').textContent='เลือกไฟล์เสียง/วิดีโอ หรือใช้ไมค์ / เสียงทดสอบ';$('peak').textContent='Peak: --';S.mon&&(S.mon.gain.value=1);
+ ['mic','demo'].forEach(i=>$(i).classList.remove('rec'));
+}
+function setSrc(type,label,badge){S.type=type;S.playing=true;resetAvg();$('src').textContent=badge;$('fname').textContent=label;requestWake()}
+async function requestWake(){try{if('wakeLock' in navigator)S.wake=await navigator.wakeLock.request('screen')}catch(e){}}
+function releaseWake(){try{S.wake&&S.wake.release()}catch(e){}S.wake=null}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&S.playing&&!S.wake)requestWake()});
+
+function loadFile(f){
+ if(!f)return;
+ const vid=f.type.startsWith('video/');if(!vid&&!f.type.startsWith('audio/')){toast('กรุณาเลือกไฟล์เสียงหรือวิดีโอ');return}
+ try{
+  initAudio();stopSource();const m=$('media');
+  if(S.url)URL.revokeObjectURL(S.url);S.url=URL.createObjectURL(f);m.src=S.url;
+  if(!S.mediaNode)S.mediaNode=S.ctx.createMediaElementSource(m);
+  S.mediaNode.connect(S.bus);S.node=S.mediaNode;
+  m.classList.toggle('hid',!vid);
+  ['pp','stop','seek'].forEach(i=>$(i).disabled=false);
+  setSrc('file',f.name,vid?'VIDEO FILE':'AUDIO FILE');
+  m.play().then(()=>{S.playing=true;toast('กำลังเล่น: '+f.name)}).catch(()=>{S.playing=false;toast('โหลดแล้ว กด ▶ เพื่อเริ่ม')});
+ }catch(e){toast('เปิดไฟล์นี้ไม่ได้')}
+}
+async function toggleMic(){
+ if(S.type==='mic'){stopSource();S.type='none';$('src').textContent='NO SIGNAL';toast('ปิดไมค์แล้ว');return}
+ try{
+  initAudio();stopSource();
+  const st=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+  const n=S.ctx.createMediaStreamSource(st);n.connect(S.bus);S.mon.gain.value=0; // ปิดเสียงออกลำโพง กันหอน
+  S.node=n;S.cleanup=()=>st.getTracks().forEach(t=>t.stop());
+  st.getTracks().forEach(t=>t.onended=()=>{if(S.type==='mic'){stopSource();S.type='none';$('src').textContent='NO SIGNAL';toast('ไมค์หลุดการเชื่อมต่อ')}});
+  $('mic').classList.add('rec');setSrc('mic','รับสัญญาณสดจากไมค์ (ปิดเสียงออกลำโพงกันหอน)','LIVE MIC');
+  $('media').classList.add('hid');toast('เปิดโหมด Live Mic RTA');
+ }catch(e){
+  const n=e&&e.name;toast(n==='NotAllowedError'?'ไม่ได้รับสิทธิ์ไมค์ กรุณาอนุญาตในการตั้งค่า':n==='NotFoundError'?'ไม่พบไมโครโฟน':'เปิดไมค์ไม่สำเร็จ')
+ }
+}
+function toggleDemo(){
+ if(S.type==='demo'){stopSource();S.type='none';$('src').textContent='NO SIGNAL';return}
+ try{
+  initAudio();stopSource();
+  const sr=S.ctx.sampleRate,len=sr*4,buf=S.ctx.createBuffer(1,len,sr),o=buf.getChannelData(0);
+  let a=0,b=0,c=0,d=0,e=0,f=0,g=0;
+  for(let i=0;i<len;i++){const w=Math.random()*2-1;
+   a=.99886*a+w*.0555179;b=.99332*b+w*.0750759;c=.969*c+w*.153852;d=.8665*d+w*.3104856;e=.55*e+w*.5329522;f=-.7616*f-w*.016898;
+   o[i]=(a+b+c+d+e+f+g+w*.5362)*.05;g=w*.115926}
+  const src=S.ctx.createBufferSource();src.buffer=buf;src.loop=true;
+  const mud=S.ctx.createBiquadFilter();mud.type='peaking';mud.frequency.value=280;mud.Q.value=1.8;mud.gain.value=5.5;
+  const dull=S.ctx.createBiquadFilter();dull.type='highshelf';dull.frequency.value=6000;dull.gain.value=-4;
+  const gn=S.ctx.createGain();gn.gain.value=.65;
+  src.connect(mud);mud.connect(dull);dull.connect(gn);gn.connect(S.bus);src.start();
+  S.node=gn;S.cleanup=()=>{src.stop();src.disconnect();mud.disconnect();dull.disconnect()};
+  $('demo').classList.add('rec');setSrc('demo','Pink Noise ทดสอบ (จำลองห้องที่ยังไม่จูน)','TEST SIGNAL');
+  $('media').classList.add('hid');toast('เริ่มเสียงทดสอบ ลองกด "วิเคราะห์ EQ"');
+ }catch(e){toast('สร้างเสียงทดสอบไม่สำเร็จ')}
+}
+function resetAvg(){S.band.fill(-90);S.peak.fill(-90);S.avg.fill(-90);S.n=0;S.live=false;S.fbc&&S.fbc.fill(0);S.fbAct=[];S.fbLog={};S.sd={sub:null,top:null};const p=S.spl;p.raw=undefined;p.max=-200;p.ls=0;p.ln=0}
+
+/* ---- RTA math ---- */
+function meter(){
+ const n=fft.length,fw=S.ctx.sampleRate/(n*2),sp=S.spl;let z=0,a=0;
+ for(let j=1;j<n;j++){const v=fft[j];if(v>-120){const p=Math.pow(10,v/10);z+=p;a+=p*S.wA[j]}}
+ const raw=10*Math.log10((sp.w==='A'?a:z)||1e-12);
+ sp.raw=sp.raw===undefined?raw:sp.raw*.9+raw*.1;
+ const v=raw+sp.off;sp.v=v;if(v>sp.max)sp.max=v;sp.ls+=Math.pow(10,v/10);sp.ln++;
+ // Feedback: ยอดแคบที่เด่นเหนือบริเวณรอบข้างและค้างต่อเนื่อง
+ const lo=Math.max(20,Math.ceil(100/fw)),hi=Math.min(n-20,Math.floor(10000/fw)),c=S.fbc,pk=[];
+ for(let j=lo;j<=hi;j++){
+  const x=fft[j];let q=false;
+  if(x>-75&&x>=fft[j-1]&&x>=fft[j+1]){let s=0;for(let k=4;k<=16;k++)s+=fft[j-k]+fft[j+k];q=x-s/26>=S.fbs}
+  if(q){if(c[j]<250)c[j]++}else if(c[j]>0)c[j]=Math.max(0,c[j]-2);
+  if(c[j]>=14){const l=pk[pk.length-1];if(l&&j-l.j<=2){if(x>l.v){l.j=j;l.v=x}}else pk.push({j,v:x})}
+ }
+ const now=performance.now();
+ S.fbAct=pk.map(p=>{const a=fft[p.j-1],b=p.v,d=fft[p.j+1],den=a-2*b+d,f=(p.j+(den?.5*(a-d)/den:0))*fw;
+  let s=0;for(let k=4;k<=16;k++)s+=fft[p.j-k]+fft[p.j+k];
+  const key=Math.round(12*Math.log2(f/100));let e=S.fbLog[key];
+  if(!e){e=S.fbLog[key]={};toast('⚠ พบไมค์หอนที่ '+fq(f),4000)}
+  e.f=f;e.db=b;e.prom=b-s/26;e.t=now;return e}).sort((x,y)=>y.db-x.db).slice(0,4);
+}
+const RM={
+ small:{n:'ห้องกระจกเล็ก',g:[0,3,5],t:['ลดความดังรวม 20-30% เสียงสะท้อนกลบคำร้อง','คัตอู้ 250-350Hz (-3~-6 dB) และบาดหู 2.5-4kHz (-2~-4 dB) บน Main LR','คุมซับที่ 0~+3 dB, HPF ไมค์ร้อง SM58 ที่ 100-120Hz','ลด Reverb ไมค์ร้อง และกดตู้ Opera 15 ก้มลง อย่ายิงเข้ากระจก']},
+ large:{n:'ห้องกระจกใหญ่',g:[2,4,6],t:['คัตอู้ 200-350Hz และเช็กเบสบวมตามมุม 60-100Hz','ขยับตู้ออกจากมุมห้องลดคลื่นนิ่ง','ลด Reverb ต่ำสุด และ Ring-Out ไมค์ 2-5kHz ก่อนเปิดงาน']},
+ semi:{n:'กึ่งโล่งกึ่งกลางแจ้ง',g:[3,6,8],t:['จูน Sub vs Top ให้อยู่ในโซนเขียว +3~+6 dB','เก็บย่านบวมใต้หลังคา 160-250Hz บน Main LR','Crossover 90-100Hz (LR24) พร้อม HPF ซับ 35-40Hz','เช็ก Delay และสลับ Phase 180° ให้รอยต่อ 90-100Hz แน่นสุด']},
+ out:{n:'กลางแจ้ง',g:[5,8,10],t:['พื้นที่โล่งไม่มีผนังช่วยเบส ดันซับ +5~+8 dB ได้โดยไม่บวม','HPF 35-40Hz และตั้ง Limiter ป้องกันดอกซับ','เติมเบส 60-80Hz เล็กน้อย เช็กปลายแหลม 8-12kHz ที่อากาศโล่งดูดไป']},
+ meet:{n:'ห้องประชุม',g:[-2,1,3],t:['เน้นความชัดเจนเสียงพูด คุมเบสที่ -2~+1 dB','HPF ไมค์พูด 100-120Hz และคัตอู้ 250-400Hz','Ring-Out 2-4kHz ปิด Reverb/Delay ทั้งหมด']}
+};
+function gauge(){
+ const r=RM[S.room],p=v=>clamp((v+6)/18*100,0,100);
+ $('gz').style.background=`linear-gradient(90deg,#1d4ed8 ${p(r.g[0])}%,#10b981 ${p(r.g[0])}% ${p(r.g[1])}%,#f59e0b ${p(r.g[1])}% ${p(r.g[2])}%,#ef4444 ${p(r.g[2])}%)`;
+ $('rtips').innerHTML=r.t.map(t=>`<li><b style="color:var(--cy)">•</b> ${t}</li>`).join('');
+}
+function svt(){
+ const m=(a,b)=>{let t=0;for(let i=a;i<=b;i++)t+=S.band[i];return t/(b-a+1)},sd=S.sd,r=RM[S.room];
+ const a=m(3,7),b=m(14,20);
+ if(!(S.playing&&S.an)||a<-78||b<-78){$('subv').textContent=$('topv').textContent=$('dlt').textContent='--';return}
+ sd.sub=sd.sub==null?a:sd.sub*.8+a*.2;sd.top=sd.top==null?b:sd.top*.8+b*.2;
+ const d=sd.sub-sd.top,lo=r.g[0],hi=r.g[1];let tx,col;
+ $('subv').textContent=sd.sub.toFixed(1);$('topv').textContent=sd.top.toFixed(1);$('dlt').textContent=(d>0?'+':'')+d.toFixed(1);
+ $('gm').style.left='calc('+clamp((d+6)/18*100,0,100)+'% - 2px)';
+ if(d<lo){tx=`ซับเบากว่าเป้า ${(lo-d).toFixed(1)} dB → เพิ่มเกนซับราว ${r5(lo-d).toFixed(1)} dB`;col='var(--bl)'}
+ else if(d>hi){tx=`ซับดังเกินเป้า ${(d-hi).toFixed(1)} dB → ลดเกนซับราว ${r5(d-hi).toFixed(1)} dB`;col=d>r.g[2]?'var(--r)':'var(--a)'}
+ else{tx='อยู่ในโซนเป้าหมาย ✓';col='var(--g)'}
+ $('gtx').textContent=tx;$('gtx').style.color=col;
+}
+function uiTick(){
+ svt();const sp=S.spl,v=S.playing&&S.an?sp.v:null,leq=sp.ln?10*Math.log10(sp.ls/sp.ln):null;
+ const t=x=>x==null||!isFinite(x)||x<-150?'--':x.toFixed(1);
+ const el=$('splv');el.textContent=t(v);el.style.color=v!=null&&sp.cal&&v>=sp.lim?'var(--r)':'var(--cy)';
+ $('splq').textContent=t(leq);$('splm').textContent=t(sp.max);
+ $('splu').textContent=sp.cal?'dB'+sp.w+' SPL (สอบเทียบแล้ว)':'dBFS (ยังไม่สอบเทียบ)';
+ const now=performance.now();let h='';
+ for(const k in S.fbLog){const e=S.fbLog[k];if(now-e.t>20000){delete S.fbLog[k];continue}
+  const g=e.prom>=25?-6:e.prom>=18?-4:-3,on=now-e.t<400;
+  h+=`<li style="${on?'color:var(--r)':''}"><b>${on?'🔴':'⚪'} ${fq(e.f)}</b> <span class="sm">${on?'กำลังหอน':Math.round((now-e.t)/1000)+' วิที่แล้ว'} • เด่น +${e.prom.toFixed(0)} dB</span><br>→ PEQ Notch ${fq(e.f)} • Q 8 • ${g} dB</li>`}
+ $('fbl').innerHTML=h||'<li class="sub">ยังไม่พบเสียงหอน (เปิดไมค์ RTA แล้วค่อยๆ เพิ่มเกนหน้างาน)</li>';
+}
+function compute(){
+ if(!S.an||!S.playing){for(let i=0;i<31;i++){S.band[i]=Math.max(-90,S.band[i]-1.5);S.hold[i]>0?S.hold[i]--:S.peak[i]=Math.max(-90,S.peak[i]-.6)}return}
+ S.an.getFloatFrequencyData(fft);meter();
+ const bins=S.an.frequencyBinCount,fb=S.ctx.sampleRate/(bins*2),k=Math.pow(2,1/6);let mx=-90,mi=-1,ok=false;
+ for(let i=0;i<31;i++){
+  const lo=clamp(Math.floor(B[i]/k/fb),1,bins-1),hi=clamp(Math.ceil(B[i]*k/fb),lo,bins-1);let s=0,c=0;
+  for(let j=lo;j<=hi;j++){const v=fft[j];if(isFinite(v)&&v>-120){s+=Math.pow(10,v/10);c++}}
+  const db=clamp((c?10*Math.log10(s/c):-90)+Math.log2(B[i]/1000)*3+16,-90,0);
+  S.band[i]=db;
+  if(db>=S.peak[i]){S.peak[i]=db;S.hold[i]=45}else if(S.hold[i]>0)S.hold[i]--;else S.peak[i]=Math.max(db,S.peak[i]-.35);
+  if(db>-78){ok=true;S.avg[i]=S.n===0?db:S.avg[i]*(1-Math.max(.015,1/(S.n+1)))+db*Math.max(.015,1/(S.n+1))}
+  if(db>mx){mx=db;mi=i}
+ }
+ if(ok&&mx>-75){S.n++;$('peak').textContent=`Peak: ${L[mi]} Hz (${mx.toFixed(1)} dB)`}
+}
+const cv=$('cv'),g2=cv.getContext('2d');
+function resize(){const r=cv.getBoundingClientRect(),d=window.devicePixelRatio||1;cv.width=r.width*d;cv.height=r.height*d;g2.setTransform(d,0,0,d,0,0)}
+function meanAvg(){let s=0;for(let i=4;i<=26;i++)s+=S.avg[i];return s/23}
+function draw(){
+ const w=cv.clientWidth,h=cv.clientHeight;if(!w||!h)return;
+ const pl=34,pr=8,pt=10,pb=24,pw=w-pl-pr,ph=h-pt-pb,Y=d=>pt+ph*(1-(clamp(d,-80,0)+80)/80);
+ g2.fillStyle='#060910';g2.fillRect(0,0,w,h);g2.font='10px monospace';g2.textAlign='right';g2.textBaseline='middle';
+ for(let d=0;d>=-80;d-=10){g2.strokeStyle='rgba(51,65,85,.4)';g2.beginPath();g2.moveTo(pl,Y(d));g2.lineTo(w-pr,Y(d));g2.stroke();g2.fillStyle='#64748b';g2.fillText(d,pl-5,Y(d))}
+ const sw=pw/31,bw=Math.max(3,sw*.72),gr=g2.createLinearGradient(0,pt,0,pt+ph);
+ gr.addColorStop(0,'#f43f5e');gr.addColorStop(.22,'#f59e0b');gr.addColorStop(.55,'#06b6d4');gr.addColorStop(1,'#1e3a8a');
+ g2.textAlign='center';g2.textBaseline='top';
+ for(let i=0;i<31;i++){
+  const cx=pl+i*sw+sw/2,x=cx-bw/2;
+  if(i===S.hover){g2.fillStyle='rgba(6,182,212,.15)';g2.fillRect(pl+i*sw,pt,sw,ph)}
+  const by=Y(S.band[i]);g2.fillStyle=gr;g2.fillRect(x,by,bw,pt+ph-by);
+  if(S.peak[i]>-79){g2.fillStyle='#38bdf8';g2.fillRect(x,Y(S.peak[i])-2,bw,2.5)}
+  if(w>600||i%2===0){g2.fillStyle=i===S.hover?'#22d3ee':'#94a3b8';g2.font=(w<460?8:9.5)+'px monospace';g2.fillText(L[i],cx,pt+ph+6)}
+ }
+ const line=(fn,col,dash)=>{g2.save();g2.strokeStyle=col;g2.lineWidth=2.2;g2.setLineDash(dash);g2.beginPath();for(let i=0;i<31;i++){const x=pl+i*sw+sw/2;i?g2.lineTo(x,Y(fn(i))):g2.moveTo(x,Y(fn(i)))}g2.stroke();g2.restore()};
+ const ma=S.n>10?clamp(meanAvg(),-60,-15):-35;
+ if(S.n>5)line(i=>S.avg[i],'#f59e0b',[]);
+ line(i=>ma+P[S.prof].c[i],'#10b981',[6,4]);
+ S.fbAct.forEach(e=>{const x=clamp(pl+(Math.log2(e.f/20)*3+.5)*sw,pl,w-pr);g2.fillStyle='#f43f5e';g2.fillRect(x-1,pt,2,ph);g2.beginPath();g2.moveTo(x-5,pt);g2.lineTo(x+5,pt);g2.lineTo(x,pt+8);g2.fill()});
+ if(S.hover>=0){const i=S.hover;g2.fillStyle='rgba(15,23,42,.95)';g2.fillRect(Math.min(w-118,pl+i*sw),pt+2,114,44);g2.fillStyle='#e2e8f0';g2.textAlign='left';g2.font='11px monospace';
+  g2.fillText(`${L[i]} Hz  Live ${S.band[i]<=-85?'-∞':S.band[i].toFixed(1)}`,Math.min(w-114,pl+i*sw+4),pt+6);
+  g2.fillText(`AVG ${S.n>5?S.avg[i].toFixed(1):'--'}  EQ ${S.geq[i]>0?'+':''}${S.geq[i]}`,Math.min(w-114,pl+i*sw+4),pt+24)}
+}
+let fr=0;
+function loop(){
+ compute();draw();
+ if(++fr%6===0)uiTick(),Z.forEach((z,i)=>{const a=z.i.reduce((s,j)=>s+S.band[j],0)/z.i.length;const e=$('z'+i);if(e)e.textContent=a<=-85?'-∞':a.toFixed(1)+' dB';const b=$('zb'+i);if(b)b.style.width=clamp((a+80)/.8,0,100)+'%'});
+ if(S.type==='file'&&!$('media').paused!==S.playing){S.playing=!$('media').paused}
+ requestAnimationFrame(loop);
+}
+
+/* ---- MR16 recommendation engine ---- */
+function recalc(useLive){
+ const p=P[S.prof],geq=new Array(31).fill(0),sub=$('sum');
+ if(useLive&&S.n>90){
+  const m=meanAvg();
+  for(let i=0;i<31;i++){
+   let g=r5(clamp(((m+p.c[i])-S.avg[i])*.75,-9,6));
+   if(g>0&&((S.mic==='dji'&&B[i]<50)||(S.mic==='phone'&&B[i]<80)))g=Math.min(g,Math.max(0,r5(p.c[i]*.4)));
+   geq[i]=g;
+  }
+  S.live=true;sub.innerHTML=`<span class="pos">✓ วิเคราะห์จากเสียงจริง</span> เทียบแนว ${p.n}`;
+ }else{
+  for(let i=0;i<31;i++)geq[i]=r5(clamp(p.c[i],-9,6));
+  S.live=false;sub.textContent='ค่าตั้งต้นสำหรับ '+p.n+' • เปิดเสียง/ไมค์ แล้วกดวิเคราะห์';
+ }
+ S.geq=geq;S.hpf=p.h;
+ S.peq6=Z.map((z,k)=>{let sum=0,dom=z.i[z.i.length>>1],mxa=0;z.i.forEach(j=>{sum+=geq[j];if(Math.abs(geq[j])>mxa){mxa=Math.abs(geq[j]);dom=j}});
+  const gain=clamp(r5(sum/z.i.length),-8,6);return{num:k+1,name:z.n,c:z.c,t:z.t,f:useLive&&S.live&&z.t==='PEQ'?B[dom]:z.f,gain,q:gain<-1.5?+(z.q+.8).toFixed(1):z.q}});
+ const a=S.peq6;
+ S.peq4=[{l:'LOW',t:'LShv',f:a[1].f,gain:r5((a[0].gain+a[1].gain)/2),q:1,c:'#3b82f6'},{l:'LO-MID',t:'PEQ',f:a[2].f,gain:a[2].gain,q:a[2].q,c:'#06b6d4'},
+  {l:'HI-MID',t:'PEQ',f:a[4].f,gain:a[4].gain,q:a[4].q,c:'#f59e0b'},{l:'HIGH',t:'HShv',f:a[5].f,gain:a[5].gain,q:.9,c:'#f43f5e'}];
+ applyEQ();render();
+}
+function applyEQ(){
+ if(!S.ctx)return;const t=S.ctx.currentTime;
+ S.peq6.forEach((b,i)=>{const f=S.flt[i];f.frequency.setTargetAtTime(b.f,t,.05);f.Q.setTargetAtTime(b.q,t,.05);f.gain.setTargetAtTime(S.eqOn?b.gain:0,t,.05)});
+}
+const gcls=g=>g>.5?'pos':g<-.5?'neg':'sub',sg=g=>(g>0?'+':'')+g.toFixed(1);
+const msgCut={'Sub-Bass':'ซับล้นเกินเป้า ลดกันเสียงครางและเซฟลำโพง','Bass / Punch':'เบสหนาเกินไป เสียงทึบ ควร Cut ให้กระชับ','Low-Mid / Mud':'เสียงบวม/อู้ ควร Cut ให้ใสสะอาด','Mid / Body':'กลางแข็ง/ขึ้นจมูก ลดเล็กน้อยให้นุ่มขึ้น','Presence':'แหลมจัดบาดหู ลดเพื่อลดล้าหูและกันไมค์หอน','Air':'ปลายแหลมจ้า/ซิบมาก ลด High Shelf เล็กน้อย'};
+const msgBoost={'Sub-Bass':'ซับยังบาง เพิ่ม Low Shelf','Bass / Punch':'Punch น้อย เพิ่มให้เบสแน่น','Low-Mid / Mud':'เนื้อเสียงบาง เพิ่มความอบอุ่นเล็กน้อย','Mid / Body':'เสียงร้อง/ดนตรีหลักจม เพิ่มให้มีตัวตน','Presence':'ขาดความพุ่ง เพิ่ม Presence ให้คมชัด','Air':'ปลายทึบ เติม High Shelf ให้โปร่ง'};
+function render(){
+ $('t6').innerHTML=S.peq6.map(b=>`<div class="card"><div class="row sp" style="margin-bottom:8px"><b style="border-left:4px solid ${b.c};padding-left:6px">${b.num}. ${b.name}</b><span class="sm">${b.gain>.5?'BOOST':b.gain<-.5?'CUT':'FLAT'}</span></div>
+ <div class="mono row sp" style="font-size:13px"><span class="pos" style="color:var(--cy)">${fmt(b.f)}</span><b class="${gcls(b.gain)}">${sg(b.gain)} dB</b><span>Q ${b.q} <small style="color:var(--bl)">${b.t}</small></span></div></div>`).join('');
+ $('hpf').innerHTML=`LOW CUT (HPF): <b style="color:var(--a)">${S.hpf} Hz (ON)</b> <span class="sm">กันลำโพงกระพือ เพิ่ม Headroom</span>`;
+ $('q4').innerHTML=S.peq4.map(b=>`<div class="card mono"><b style="color:${b.c}">${b.l}</b> <span class="sm">${b.t}</span><div class="row sp" style="margin-top:6px"><span>${fmt(b.f)}</span><b class="${gcls(b.gain)}">${sg(b.gain)} dB</b><span>Q ${b.q}</span></div></div>`).join('');
+ $('geq').innerHTML=S.geq.map((g,i)=>{const h=clamp(Math.abs(g)/12*50,0,50),c=g>.5?'#34d399':g<-.5?'#fb7185':'#475569';
+  return `<div class="gc"><span style="color:${c}">${g>0?'+':''}${g}</span><div class="gt"><b></b><i style="background:${c};${g>=0?'bottom':'top'}:50%;height:${h}%"></i></div><span class="sub">${L[i]}</span></div>`}).join('');
+ const tips=[];
+ if(S.live)S.peq6.forEach(b=>{if(b.gain<=-2)tips.push(`<li><b class="neg">▼ ลด ${fmt(b.f)} (${b.gain.toFixed(1)} dB):</b> ${msgCut[b.name]}</li>`);else if(b.gain>=2)tips.push(`<li><b class="pos">▲ เพิ่ม ${fmt(b.f)} (+${b.gain.toFixed(1)} dB):</b> ${msgBoost[b.name]}</li>`)});
+ if(!tips.length)P[S.prof].tips.forEach(t=>tips.push(`<li><b style="color:var(--cy)">•</b> ${t}</li>`));
+ if(S.mic!=='flat')tips.unshift(`<li style="color:var(--a)">★ โหมดชดเชยไมค์: จำกัดการบูสต์ต่ำกว่า ${S.mic==='dji'?50:80}Hz แล้ว (ปิด Noise Cancelling / Low Cut ที่ตัวไมค์)</li>`);
+ if(S.live&&S.n<300)tips.push(`<li class="sub">เก็บข้อมูลได้ ${Math.round(S.n/30)} วินาที ยิ่งเล่นนานค่ายิ่งนิ่ง (แนะนำ 15 วินาทีขึ้นไปด้วยเพลงจริงหรือ Pink Noise)</li>`);
+ $('diag').innerHTML=tips.join('');
+}
+function delayCalc(){
+ const d=Math.max(0,parseFloat($('dist').value)||0),t=clamp(parseFloat($('temp').value)||28,-10,55),v=331.3+.606*t;
+ $('dms').textContent=(d/v*1000).toFixed(1)+' ms';$('dsp').textContent='ความเร็วเสียง '+v.toFixed(1)+' m/s';$('dwho').textContent=$('dnear').value==='sub'?'ซับอยู่ใกล้คนฟังกว่า → ใส่ Delay ที่ช่องซับ (รอตู้บน)':'ตู้บนอยู่หน้าซับ → ใส่ Delay ที่ช่องตู้บน (Opera 15)';save();
+}
+
+/* ---- Offline ZIP (STORE) for GitHub → APK ---- */
+function makeZip(files){
+ const tbl=new Uint32Array(256);for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;tbl[n]=c>>>0}
+ const crc=u=>{let c=-1;for(let i=0;i<u.length;i++)c=tbl[(c^u[i])&255]^(c>>>8);return(c^-1)>>>0};
+ const en=new TextEncoder(),loc=[],cen=[];let off=0;
+ for(const f of files){
+  const nb=en.encode(f.name),db=en.encode(f.content),cc=crc(db);
+  const lh=new Uint8Array(30+nb.length),lv=new DataView(lh.buffer);
+  lv.setUint32(0,0x04034B50,true);lv.setUint16(4,20,true);lv.setUint16(6,0x0800,true);lv.setUint32(14,cc,true);lv.setUint32(18,db.length,true);lv.setUint32(22,db.length,true);lv.setUint16(26,nb.length,true);lh.set(nb,30);
+  const ch=new Uint8Array(46+nb.length),cv2=new DataView(ch.buffer);
+  cv2.setUint32(0,0x02014B50,true);cv2.setUint16(4,20,true);cv2.setUint16(6,20,true);cv2.setUint16(8,0x0800,true);cv2.setUint32(16,cc,true);cv2.setUint32(20,db.length,true);cv2.setUint32(24,db.length,true);cv2.setUint16(28,nb.length,true);cv2.setUint32(42,off,true);ch.set(nb,46);
+  loc.push(lh,db);cen.push(ch);off+=lh.length+db.length;
+ }
+ const cs=cen.reduce((s,p)=>s+p.length,0),e=new Uint8Array(22),ev=new DataView(e.buffer);
+ ev.setUint32(0,0x06054B50,true);ev.setUint16(8,files.length,true);ev.setUint16(10,files.length,true);ev.setUint32(12,cs,true);ev.setUint32(16,off,true);
+ return new Blob([...loc,...cen,e],{type:'application/zip'});
+}
+function exportZip(){
+ try{
+  const cl=document.documentElement.cloneNode(true);
+  ['t6','q4','geq','diag','zones','prof','toast'].forEach(id=>{const n=cl.querySelector('#'+id);if(n)n.innerHTML=''});
+  const html='<!DOCTYPE html>\n'+cl.outerHTML;
+  const yml=`name: Build MR16 RTA Android APK
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: npm install
+      - name: Generate Android project
+        run: |
+          npx cap add android
+          npx cap sync android
+      - name: Add microphone permissions
+        run: |
+          sed -i 's|<application|<uses-permission android:name="android.permission.RECORD_AUDIO" />\\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\\n    <application|' android/app/src/main/AndroidManifest.xml
+      - name: Build debug APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MR16-RTA-Analyzer-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+`;
+  const blob=makeZip([
+   {name:'package.json',content:JSON.stringify({name:'mr16-rta-analyzer',version:'2.0.0',private:true,dependencies:{'@capacitor/core':'^6.1.2'},devDependencies:{'@capacitor/android':'^6.1.2','@capacitor/cli':'^6.1.2'}},null,2)+'\n'},
+   {name:'capacitor.config.json',content:JSON.stringify({appId:'com.chaplu.mr16rta',appName:'MR16 RTA Analyzer',webDir:'www',server:{androidScheme:'https'}},null,2)+'\n'},
+   {name:'.github/workflows/build-apk.yml',content:yml},
+   {name:'www/index.html',content:html},
+   {name:'README.md',content:'# MR16 RTA Analyzer\n\n1. สร้าง Repository ใหม่บน GitHub แล้วอัปโหลดไฟล์ทั้งหมด (รวมโฟลเดอร์ .github)\n2. แท็บ Actions รอ Build สำเร็จ\n3. โหลด Artifact `MR16-RTA-Analyzer-APK` แล้วติดตั้ง app-debug.apk\n'}]);
+  const u=URL.createObjectURL(blob),a=document.createElement('a');a.href=u;a.download='mr16-rta-github-apk.zip';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),3000);
+  toast('ดาวน์โหลด ZIP แล้ว');
+ }catch(e){toast('สร้าง ZIP ไม่สำเร็จ')}
+}
+
+/* ---- UI wiring ---- */
+function renderProfiles(){
+ $('prof').innerHTML='';Object.entries(P).forEach(([id,p])=>{const b=document.createElement('button');b.textContent=p.n;b.className=id===S.prof?'on':'';
+  b.onclick=()=>{S.prof=id;save();renderProfiles();recalc(S.live)};$('prof').appendChild(b)});
+ $('pdesc').textContent=P[S.prof].d;
+}
+function init(){
+ load();$('micmode').value=S.mic;$('splw').value=S.spl.w;$('spllim').value=S.spl.lim;$('fbsens').value=String(S.fbs);const so=[...$('smooth').options].find(o=>+o.value===S.smooth);if(so)so.selected=true;else{S.smooth=.82;$('smooth').value='.82'}
+ $('zones').innerHTML=Z.map((z,i)=>`<div class="card"><div class="row sp sm"><b style="color:${z.c}">${z.n}</b><span id="z${i}" class="mono">-∞</span></div><div style="height:6px;background:#1e293b;border-radius:9px;margin-top:5px;overflow:hidden"><div id="zb${i}" style="height:100%;width:0;background:${z.c}"></div></div></div>`).join('');
+ renderProfiles();recalc(false);delayCalc();resize();
+ $('room').innerHTML=Object.entries(RM).map(([k,v])=>`<option value="${k}">${v.n} (เป้า ${v.g[0]>0?'+':''}${v.g[0]} ถึง ${v.g[1]>0?'+':''}${v.g[1]})</option>`).join('');
+ $('room').value=S.room;gauge();$('room').onchange=e=>{S.room=e.target.value;S.sd={sub:null,top:null};gauge();save()};
+ $('file').onchange=e=>{loadFile(e.target.files[0]);e.target.value=''};
+ const dz=document.body;dz.ondragover=e=>e.preventDefault();dz.ondrop=e=>{e.preventDefault();loadFile(e.dataTransfer.files[0])};
+ $('mic').onclick=toggleMic;$('demo').onclick=toggleDemo;$('zip').onclick=exportZip;
+ const m=$('media');
+ m.onerror=()=>toast('เล่นไฟล์นี้ไม่ได้ (รูปแบบไม่รองรับ)');
+ m.onplay=()=>{S.playing=true;requestWake()};m.onpause=()=>{S.playing=false};
+ m.onended=()=>{S.playing=false};
+ m.ontimeupdate=()=>{const d=m.duration||0;$('ct').textContent=ft(m.currentTime);$('dt').textContent=ft(d);if(d>0)$('seek').value=m.currentTime/d*100};
+ $('seek').oninput=()=>{const d=m.duration||0;if(d>0)m.currentTime=$('seek').value/100*d};
+ $('pp').onclick=()=>{if(S.type!=='file')return;initAudio();m.paused?m.play():m.pause()};
+ $('stop').onclick=()=>{if(S.type!=='file')return;m.pause();m.currentTime=0};
+ $('loop').onclick=()=>{m.loop=!m.loop;$('loop').classList.toggle('on',m.loop)};
+ $('eq').onclick=()=>{if(S.type==='mic'){toast('โหมดไมค์ปิดเสียงออกลำโพงเพื่อกันหอน');return}
+  S.eqOn=!S.eqOn;applyEQ();$('eq').classList.toggle('on',S.eqOn);$('eqs').textContent=S.eqOn?'ON (MR16)':'BYPASS'};
+ $('smooth').onchange=e=>{S.smooth=+e.target.value;if(S.an)S.an.smoothingTimeConstant=S.smooth;save()};
+ $('micmode').onchange=e=>{S.mic=e.target.value;save();recalc(S.live)};
+ $('reset').onclick=()=>{resetAvg();recalc(false);toast('รีเซ็ตค่าเฉลี่ยแล้ว')};
+ $('analyze').onclick=()=>{if(S.n<90){toast('เก็บข้อมูลยังไม่พอ เปิดเสียงอย่างน้อย 5 วินาทีแล้วลองใหม่');recalc(false);return}recalc(true);toast('คำนวณค่า EQ เรียบร้อย')};
+ document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('on',x===b));document.querySelectorAll('.tp').forEach(x=>x.classList.add('hid'));$(b.dataset.t).classList.remove('hid')});
+ $('dist').oninput=$('temp').oninput=delayCalc;$('dnear').onchange=delayCalc;
+ $('splw').onchange=e=>{const p=S.spl;p.w=e.target.value;p.off=0;p.cal=false;p.max=-200;p.ls=0;p.ln=0;p.raw=undefined;save();toast('เปลี่ยนการถ่วงน้ำหนักแล้ว ต้องสอบเทียบใหม่')};
+ $('spllim').oninput=e=>{const v=parseFloat(e.target.value);if(v>=60&&v<=130){S.spl.lim=v;save()}};
+ $('splrst').onclick=()=>{const p=S.spl;p.max=-200;p.ls=0;p.ln=0;toast('รีเซ็ต Leq/Max แล้ว')};
+ $('splcal').onclick=()=>{const r=parseFloat($('splref').value),p=S.spl;
+  if(!S.playing||p.raw===undefined||p.raw<-100||!isFinite(r)){toast('ต้องมีสัญญาณเสียงเข้าก่อน แล้วค่อยสอบเทียบ');return}
+  p.off=r-p.raw;p.cal=true;p.max=-200;p.ls=0;p.ln=0;save();toast('สอบเทียบแล้ว: ปรับ '+(p.off>=0?'+':'')+p.off.toFixed(1)+' dB')};
+ $('fbsens').onchange=e=>{S.fbs=+e.target.value;save()};
+ $('fbclr').onclick=()=>{S.fbLog={};S.fbAct=[];S.fbc&&S.fbc.fill(0)};
+ $('copy').onclick=async()=>{
+  let t=`=== Midas MR16 EQ (${P[S.prof].n}) ===\nHPF: ${S.hpf}Hz\n`+S.peq6.map(b=>`B${b.num} ${b.t}: ${fmt(b.f)} | ${sg(b.gain)}dB | Q=${b.q}`).join('\n')+'\n\n[GEQ31]\n'+L.map((l,i)=>`${l}:${S.geq[i]>0?'+':''}${S.geq[i]}`).join(', ');
+  try{await navigator.clipboard.writeText(t);toast('คัดลอกแล้ว')}catch(e){const a=document.createElement('textarea');a.value=t;a.style.cssText='position:fixed;opacity:0';document.body.appendChild(a);a.select();try{document.execCommand('copy');toast('คัดลอกแล้ว')}catch(_){toast('คัดลอกไม่สำเร็จ')}a.remove()}};
+ const hv=(cx)=>{const r=cv.getBoundingClientRect(),x=cx-r.left,pl=34,pw=r.width-pl-8;S.hover=x>=pl&&x<=r.width-8?clamp(Math.floor((x-pl)/pw*31),0,30):-1};
+ cv.onmousemove=e=>hv(e.clientX);cv.onmouseleave=()=>S.hover=-1;
+ cv.addEventListener('touchstart',e=>hv(e.touches[0].clientX),{passive:true});cv.addEventListener('touchmove',e=>hv(e.touches[0].clientX),{passive:true});
+ cv.addEventListener('touchend',()=>setTimeout(()=>S.hover=-1,1500));
+ if('ResizeObserver' in window)new ResizeObserver(resize).observe(cv);else window.addEventListener('resize',resize);
+ window.addEventListener('pagehide',()=>{stopSource();S.ctx&&S.ctx.close().catch(()=>{})});
+ loop();
+}
+window.addEventListener('error',()=>toast('เกิดข้อผิดพลาดบางอย่าง ลองรีเฟรชหน้า'));
+init();
+</script>
+</body>
+</html>
